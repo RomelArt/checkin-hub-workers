@@ -20,7 +20,7 @@
  .DS_Store
 --- a/README.md
 +++ b/README.md
-@@ -1,152 +1,109 @@
+@@ -1,152 +1,182 @@
 -# Checkin Hub
 +# Checkin Hub · Cloudflare 免费版适配
  
@@ -58,57 +58,58 @@
 +- Workers 限制：https://developers.cloudflare.com/workers/platform/limits/
  
 -### 浏览器一键导入
-+## 方法一：把项目放进 GitHub，再由 Cloudflare 部署
++## 方法一：通过 GitHub 部署到 Cloudflare（推荐）
  
 -不再要求手工复制一堆站点 Cookie 和用户 ID。对于支持的站点，浏览器扩展可以直接从已登录的页面识别站点信息，一键导入自己的 Hub。导入前服务端会先真实验证凭据，验证不过不入库。
-+这是网页操作为主的方式。**使用 Workers 项目，不是纯静态 Pages，也不是粘贴单文件的 Hello World 编辑器。**
++以下步骤根据本次实际部署和排障过程重新整理。使用 **Workers Free**，部署完整仓库；项目的配置文件是根目录的 `wrangler.jsonc`。
  
 -### Adapter 站点适配体系
-+1. 解压源码 ZIP，打开其中的 `checkin-hub-workers` 文件夹。应能直接看到 `package.json`、`wrangler.jsonc`、`public`、`src`、`cf`。
-+2. 在自己的 GitHub 中新建一个私人仓库，例如 `my-checkin-hub`。
-+3. 上传上述文件夹**里面的文件和子文件夹**。确认仓库根目录直接有 `package.json` 和 `wrangler.jsonc`，不要额外套一层文件夹。不要上传 `.dev.vars`、`.env`、`data` 或任何真实凭据。
-+4. 打开 Cloudflare Dashboard → Workers & Pages → 创建应用 → 导入/连接 Git 仓库，选择刚才的仓库。
-+5. 配置：
-+   - 项目类型：Worker。
-+   - 根目录：仓库根目录。
-+   - 构建命令：`npm run prepare:cf`。
-+   - 部署命令：`npx wrangler deploy`。
-+   - Worker 名称：`checkin-hub-workers`，与 `wrangler.jsonc` 中的 `name` 保持一致；如界面名称不同，修改其中一处使两者一致。
-+   - Node.js：使用 Node.js 24 LTS。
-+6. 点击部署。首次部署会创建 SQLite Durable Object 和每 30 分钟一次的 Cron。原来那个 `apihub` Worker 可以暂时保留；此项目默认使用新名称。
-+7. 部署后进入这个 Worker → 设置 → 变量与机密，新增下面两项，类型都选 **Secret/机密**：
++### 第 1 步：连接 GitHub 仓库
  
 -原版更多是固定的站点逻辑。现在把不同站点拆成独立的 Adapter：每个适配器自己知道怎么判断登录、读余额、识别签到状态、用什么鉴权。新支持一个站点 = 新增一个 adapter 文件 + 一份测试，不再往核心 runner 里堆 if/else。
-+   | 名称 | 内容 |
-+   | --- | --- |
-+   | `ADMIN_PASSWORD` | 你自己设定的管理密码，至少 12 位。以后网页登录就填它。 |
-+   | `APP_SECRET` | 至少 32 位随机字符串。用密码管理器生成并保存，用于加密网站 Cookie/Token 和签署会话。 |
++项目已在 GitHub 中时，直接连接现有仓库即可。当前仓库为 `RomelArt/checkin-hub-workers`；使用自己的副本时，选择自己的仓库。
  
 -### 未知站点只读探测
-+8. 保存并部署这些设置，再打开 Worker 的 `https://…workers.dev` 地址。
-+9. 输入 `ADMIN_PASSWORD` 登录。若 API 提示缺少 Secret 或 HTTP 503，先检查第 7–8 步。旧版的 `ADMIN_TOKEN` 不是本项目的登录密码，不能代替这两项。
-+10. 在 Worker 设置的“绑定”中确认存在 `HUB`；在“触发器/Cron”中确认存在 `*/30 * * * *`。它们来自配置文件，一般不需要手动创建。
++- **新建 Worker：** Cloudflare Dashboard → **Workers & Pages** → **创建应用 / Create application** → **GitHub** → 选择仓库。
++- **已有 Worker，网页还显示 Hello world：** Workers & Pages → 打开这个 Worker → **设置 / Settings** → **构建 / Builds** → 连接或检查 GitHub 仓库。
  
 -对没有适配器的网站可以做安全的只读探测（只发 GET/HEAD/OPTIONS），帮助判断它是否可能支持余额 / 签到接口。**不会对未知接口自动 POST 签到**——写操作只发给已确认的适配器端点。
-+如果 Cloudflare 提示必须开通付费计划，先停止，核对导入的是本项目的 `wrangler.jsonc`、迁移字段是 `new_sqlite_classes`，且没有另选 Containers 或付费 Browser Rendering。
++私人仓库需要在 GitHub 授权页面允许 Cloudflare 访问。仓库根目录应直接包含 `package.json`、`package-lock.json`、`wrangler.jsonc`、`public`、`src`、`cf`；若从 ZIP 开始，先解压，再上传文件夹里面的源码文件。
  
 -### 更清楚的失败原因
-+## 方法二：在电脑上用命令部署
++### 第 2 步：填写构建配置
  
 -签到或轮询失败时，明确归类为登录过期、接口变更、限流、已签到、网络错误、站点不支持等，卡片和日志直接显示具体原因，不再只显示一个模糊的"失败"。
--
++进入 **设置 → 构建 → 构建配置**，按下表填写：
+ 
 -### 自动签到标签
--
++| 配置项 | 正确内容 |
++| --- | --- |
++| Worker 名称 | `checkin-hub-workers`，与 `wrangler.jsonc` 的 `name` 一致 |
++| Git 仓库 | 本项目所在的 GitHub 仓库 |
++| 生产分支 | `main` |
++| 根目录 | `/` |
++| 左侧：构建命令 / Build command | `npm run prepare:cf` |
++| **右侧：部署命令 / Deploy command** | **`npx wrangler deploy`** |
++| Node.js | Node.js 24 LTS |
+ 
 -浏览器导入后，如果适配器确认站点支持签到，会自动给站点加上「自动签到」标签并加入轮询队列（可在后台关闭）。
--
++**两个命令输入框不能都填 `npm run prepare:cf`。** 这个命令只准备适配器文件；如果执行两遍，日志也可能显示“成功”，但项目代码没有上传，网页仍会是 Hello world。真正上传和发布项目的是右侧的 `npx wrangler deploy`。
+ 
 -### 通知接口
--
++Cloudflare 构建页里的命令是独立设置。修改 GitHub 中的 `wrangler.jsonc`，不会自动纠正页面里填错的部署命令。
+ 
 -内置 webhook 通知（`NOTIFY_WEBHOOK_URL`）。只在连续签到失败、登录失效、适配器失效、余额明显变化时通知；正常签到成功不打扰。
--
++### 第 3 步：保存配置并启动部署
+ 
 -### 原来就有、继续保留的能力
--
++1. 填好两个命令后，点击 **保存 / Save**；如果按钮在下方，向下滚动找到它。
++2. 刷新这一页，确认右侧“部署命令”仍是 **`npx wrangler deploy`**，说明设置已保存。
++3. 新建应用时，使用 **保存并部署 / Save and Deploy** 开始首次部署。已有 Worker 修改命令后，按第 5 步重试最新构建。
+ 
 -这些来自原项目，本 fork 全部保留并兼容：
--
++成功部署会根据仓库配置创建 SQLite Durable Object 的 `HUB` 绑定和每 30 分钟运行一次的 Cron，一般不需要手动新建数据库或购买 VPS。
+ 
 -- 多站点余额查看与轮询
 -- 手动 / 定时签到
 -- 运行日志
@@ -116,19 +117,79 @@
 -- 调用统计
 -- OpenAI 兼容统一网关（`/v1`，多站点自动切换）
 -- 凭据加密存储
--
++### 第 4 步：设置运行时 Secret
+ 
 -## 适合谁
--
++进入这个 Worker → **设置 → 变量与机密 / Variables and Secrets**，添加下面两项，类型都选 **Secret / 机密**：
+ 
 -- 自己有多个 AI API / 中转站账号
 -- 不想每天挨个打开网站签到
 -- 想统一看余额和签到状态
 -- 愿意自己部署一个轻量服务
--
++| 名称 | 内容 |
++| --- | --- |
++| `ADMIN_PASSWORD` | 自己设定的管理密码，至少 **12 位**。网页登录时输入这个密码。 |
++| `APP_SECRET` | 至少 **32 位**随机字符串，用于加密站点凭据和签署会话。用密码管理器生成并长期保管。 |
+ 
 -## 快速开始
--
++这是 Worker 的**运行时机密**，要添加到“变量与机密”，仅放在“构建变量 / Build variables”里不能供线上程序使用。按界面提示保存并部署这些设置。
+ 
 -### 本地运行
--
++如果两项已经配置好，保留原值即可。尤其是 `APP_SECRET`，重新部署时沿用原值；更换后，原来保存的站点凭据将无法解密，需要重新填写。
+ 
 -需要 Node.js 20+。
++首次代码部署后、Secret 尚未设置完成时，登录等 API 返回 HTTP 503 并提示缺少配置是预期行为。首页可能仍然能打开，不能只凭首页判断 Secret 是否已设置正确。真实密码、Cookie、Token 和 `.dev.vars`、`.env`、`data` 不应上传到 GitHub。
++
++### 第 5 步：重试构建或部署更新
++
++已经修改过命令、Worker 名称或代码时，按这个顺序操作：
++
++1. 确认第 2 步的配置已经保存。
++2. 打开 Worker 的 **部署 / Deployments** 页面。
++3. 找到**最新代码提交对应的记录**，点击它右侧的 **构建 ↗** 进入构建详情；添加或更新 Secret 的记录不用于查看 GitHub 代码构建日志。
++4. 点击 **重试构建 / Retry build**；有些界面会把该操作放在构建记录的 `…` 菜单里。
++5. 打开这次新构建的日志，确认出现下面这一行：
++
++```text
++Executing user deploy command: npx wrangler deploy
++```
++
++还要确认后面有 Wrangler 实际上传、部署成功的输出。**绿色“就绪”或单独的 `Success: Deploy command completed`，只能说明所填命令正常退出；如果填的是准备命令，它并不能证明项目已经上线。**
++
++本次曾出现的错误日志为：
++
++```text
++Executing user build command: npm run prepare:cf
++Executing user deploy command: npm run prepare:cf
++```
++
++出现这种情况，回到第 2–3 步修改并保存右侧部署命令，再重试构建。Cloudflare 会在下一次构建或重试时使用当时已保存的构建设置。
++
++以后推送代码到已连接仓库的 `main` 分支，会按保存的配置触发构建和部署。保持 `HUB` 绑定、对象名称和原 `APP_SECRET` 不变，正常更新代码不需要重新录入账号。
++
++### 第 6 步：确认打开的是项目页面
++
++1. 从当前 Worker 的概述页点击 **访问 / Visit**，打开它的 `workers.dev` 地址。
++2. 首页应显示 **“站点积分台”管理员登录页**。
++3. 输入 `ADMIN_PASSWORD` 登录；登录后按下文“登录后怎样使用”添加站点。
++4. Secret 配置正确时，访问站点的 `/health` 应返回包含 `"ok": true` 的 JSON。
++5. 在“绑定”中确认有 `HUB`，在“触发器 / Cron”中确认有 `*/30 * * * *`。
++
++### 常见问题
++
++| 现象 | 检查和处理 |
++| --- | --- |
++| 网站仍显示 Hello world，但构建是绿色“就绪” | 查看新日志中的部署命令；应是 `npx wrangler deploy`。保存正确命令后重试最新代码构建，并确认访问的是同一个 Worker。 |
++| 黄色提示要求修改 `wrangler.jsonc` 的名称 | Cloudflare Worker 名称与 `name` 保持一致；本仓库当前使用 `checkin-hub-workers`。保存仓库修改后重新构建。 |
++| 红色提示读取 GitHub 用户或组织信息失败 | 查看实际构建日志。如果已经成功克隆仓库，继续定位后续错误；若无法列出或拉取私人仓库，检查 Cloudflare 的 GitHub 授权和仓库访问范围，必要时按官方文档重新连接 Git 集成。 |
++| 登录 API 返回 503，提示缺少 Secret 或长度不足 | 在 Worker 的“设置 → 变量与机密”检查 `ADMIN_PASSWORD` 和 `APP_SECRET`，不要只检查构建变量。 |
++| 日志显示 `0 declarative adapter(s)` | 表示没有额外的声明式 JSON 适配器；内置 New API、One API 和自定义 JSON 适配器仍在，不是部署失败。 |
++| 页面要求开通付费方案 | 核对使用的是本项目 `wrangler.jsonc`，迁移字段是 `new_sqlite_classes`，没有另外选择 Containers 或付费 Browser Rendering。 |
++
++官方操作参考：[构建配置](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)、[构建排障与重试](https://developers.cloudflare.com/workers/ci-cd/builds/troubleshoot/)、[运行时 Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)。
++
++## 方法二：在电脑上用命令部署
++
 +适合电脑已安装 Node.js 24 的情况。在解压目录打开终端：
  
  ```powershell
