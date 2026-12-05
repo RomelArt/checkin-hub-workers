@@ -36,7 +36,7 @@
    - 根目录：仓库根目录。
    - 构建命令：`npm run prepare:cf`。
    - 部署命令：`npx wrangler deploy`。
-   - Worker 名称：`checkin-hub-free`，与 `wrangler.jsonc` 中的 `name` 保持一致；如界面名称不同，修改其中一处使两者一致。
+   - Worker 名称：`checkin-hub-workers`，与 `wrangler.jsonc` 中的 `name` 保持一致；如界面名称不同，修改其中一处使两者一致。
    - Node.js：使用 Node.js 24 LTS。
 6. 点击部署。首次部署会创建 SQLite Durable Object 和每 30 分钟一次的 Cron。原来那个 `apihub` Worker 可以暂时保留；此项目默认使用新名称。
 7. 部署后进入这个 Worker → 设置 → 变量与机密，新增下面两项，类型都选 **Secret/机密**：

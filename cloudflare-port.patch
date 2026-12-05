@@ -73,7 +73,7 @@
 +   - 根目录：仓库根目录。
 +   - 构建命令：`npm run prepare:cf`。
 +   - 部署命令：`npx wrangler deploy`。
-+   - Worker 名称：`checkin-hub-free`，与 `wrangler.jsonc` 中的 `name` 保持一致；如界面名称不同，修改其中一处使两者一致。
++   - Worker 名称：`checkin-hub-workers`，与 `wrangler.jsonc` 中的 `name` 保持一致；如界面名称不同，修改其中一处使两者一致。
 +   - Node.js：使用 Node.js 24 LTS。
 +6. 点击部署。首次部署会创建 SQLite Durable Object 和每 30 分钟一次的 Cron。原来那个 `apihub` Worker 可以暂时保留；此项目默认使用新名称。
 +7. 部署后进入这个 Worker → 设置 → 变量与机密，新增下面两项，类型都选 **Secret/机密**：
@@ -3260,7 +3260,7 @@
 @@ -0,0 +1,25 @@
 +{
 +  "$schema": "node_modules/wrangler/config-schema.json",
-+  "name": "checkin-hub-free",
++  "name": "checkin-hub-workers",
 +  "main": "cf/worker.js",
 +  "compatibility_date": "2026-12-05",
 +  "compatibility_flags": ["nodejs_compat"],
@@ -3322,7 +3322,7 @@
 +exit /b 1
 --- /dev/null
 +++ b/验证记录.md
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,39 @@
 +# Cloudflare 适配验证记录
 +
 +- 版本：`1.0.0-cf.1`
@@ -3344,6 +3344,8 @@
 +| 依赖审计 | 0 项已知漏洞 | 已修复首次安装时发现的 3 项传递依赖告警，保留 package-lock.json |
 +
 +完整最终测试与构建日志：`verification/build-and-tests.txt`。
++
++2026-12-05 部署配置修正：Worker 名称由 `checkin-hub-free` 同步为用户实际创建的 `checkin-hub-workers`，同步 README；业务代码未改动。已重新执行部署 dry-run，结果见 `verification/worker-name-fix-build.txt`。Cloudflare 构建页的部署命令需设置为 `npx wrangler deploy`，仅执行 `npm run prepare:cf` 不会上传项目。
 +
 +## 证据边界
 +
