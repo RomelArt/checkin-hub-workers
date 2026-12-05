@@ -17,12 +17,14 @@ const upstream = new Map(Object.entries({
 
 const realFetch = globalThis.fetch;
 let requiredAuth = null;
+const recordedRequests = [];
 globalThis.fetch = async (input, init = {}) => {
   const pathname = new URL(String(input instanceof Request ? input.url : input)).pathname;
+  recordedRequests.push({ url: String(input), headers: new Headers(init.headers), method: init.method });
   if (requiredAuth && pathname.startsWith('/api/user/')) {
     const headers = new Headers(init.headers);
     const allowed = headers.get('new-api-user') === '42' && (requiredAuth.type === 'bearer'
-      ? headers.get('authorization') === `Bearer ${requiredAuth.credential}` && !headers.has('cookie')
+      ? headers.get('authorization') === `Bearer ${requiredAuth.credential}` && (requiredAuth.browserCookie ? headers.get('cookie') === requiredAuth.browserCookie : !headers.has('cookie'))
       : headers.get('cookie') === requiredAuth.credential && !headers.has('authorization'));
     if (!allowed) return new Response(JSON.stringify({ success: false, message: 'Invalid authentication headers' }), { status: 401 });
   }
@@ -42,6 +44,26 @@ mutateStore(db => {
     { id: 'legacy-newapi', name: '旧版 New API 账号', baseUrl: 'https://example.com', panelType: 'newapi', userId: '42', credential: encrypt('session=legacy-cookie'), tags: ['常用'], enabled: true },
     { id: 'legacy-generic', name: '旧版自定义账号', baseUrl: 'https://example.com', panelType: 'generic', authType: 'cookie', balancePath: '/api/user', balanceField: 'data.points', balanceDivisor: '1', checkinPath: '/api/checkin', checkinMethod: 'POST', credential: encrypt('session=legacy-generic'), tags: ['备用'], enabled: true }
   );
+});
+
+test('New API adapter context preserves same-origin browser session alongside Bearer', async () => {
+  const browserCookie = 'acw_tc=fixture-context-clearance';
+  const browserUserAgent = 'Fixture Context Browser/1.0';
+  const account = { baseUrl: 'https://example.com', panelType: 'newapi', authType: 'bearer', authTypeVerified: true, userId: '42', credential: encrypt('fixture-context-token'), browserCookie: encrypt(browserCookie), browserUserAgent };
+  requiredAuth = { type: 'bearer', credential: 'fixture-context-token', browserCookie };
+  recordedRequests.length = 0;
+  try {
+    const ctx = createAdapterContext(account);
+    assert.equal((await newApi.getBalance(ctx, account)).balance, '$2.00');
+    assert.equal((await newApi.checkin(ctx)).status, 'ok');
+    assert.ok(recordedRequests.every(request => request.headers.get('cookie') === browserCookie && request.headers.get('user-agent') === browserUserAgent));
+    assert.ok(recordedRequests.filter(request => new URL(request.url).pathname === '/api/status').every(request => !request.headers.has('authorization')));
+    await ctx.fetchJson('https://example.net/public', { auth: false });
+    const foreign = recordedRequests.at(-1);
+    assert.equal(foreign.headers.has('cookie'), false);
+    assert.equal(foreign.headers.has('authorization'), false);
+    assert.notEqual(foreign.headers.get('user-agent'), browserUserAgent);
+  } finally { requiredAuth = null; }
 });
 
 test('legacy newapi accounts run through the new-api adapter without migration', async () => {

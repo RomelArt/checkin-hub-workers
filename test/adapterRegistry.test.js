@@ -97,6 +97,8 @@ test('failures are classified instead of collapsing into one error', () => {
     ['只允许 HTTPS 站点', 'unsupported'],
     ['fetch failed', 'network_error'],
     ['接口返回网页而不是 JSON (HTTP 200)', 'unknown'],
+    ['目标站点返回访问验证页（阿里云 ESA，HTTP 403）；浏览器登录验证已通过时仍可能是云端访问限制', 'unknown'],
+    ['目标站点返回访问验证页（Cloudflare，HTTP 403）；浏览器登录验证已通过时仍可能是云端访问限制', 'unknown'],
     ['The truth is out there', 'unknown']
   ];
   for (const [message, kind] of cases) {

@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import { encrypt, mutateStore, readStore } from './store.js';
-import { call, formatQuota, newApiAuthHeaders, readRemainingQuota, safeUrl } from './runner.js';
+import { call, DEFAULT_BROWSER_USER_AGENT, formatQuota, isHtmlResponse, newApiAuthHeaders, readRemainingQuota, safeUrl } from './runner.js';
 import { getRegistry } from '../adapters/registry.js';
 import { createAdapterContext } from '../adapters/context.js';
 import { newApiCheckinPath } from './newApiProtocol.js';
+import { normalizeBrowserCookie, normalizeBrowserUserAgent } from './browserSession.js';
 
 const AUTO_CHECKIN_TAG = '自动签到';
 
@@ -61,11 +62,14 @@ async function probeCheckinEndpoint(account) {
     const url = await safeUrl(account.baseUrl, newApiCheckinPath(account.baseUrl));
     const response = await fetch(url, {
       method: 'GET',
-      headers: { accept: 'application/json, text/plain, */*', ...newApiAuthHeaders(account), referer: `${account.baseUrl}/` },
+      headers: { accept: 'application/json, text/plain, */*', 'user-agent': DEFAULT_BROWSER_USER_AGENT, ...newApiAuthHeaders(account, url), referer: `${account.baseUrl}/` },
       redirect: 'manual', signal: AbortSignal.timeout(15000)
     });
-    await response.text().catch(() => '');
-    if (response.ok || [401, 403, 405].includes(response.status)) return true;
+    const text = await response.text().catch(() => '');
+    if (isHtmlResponse(text, response.headers.get('content-type') || '')) return null;
+    let data;
+    try { data = JSON.parse(text); } catch { return null; }
+    if (data && typeof data === 'object' && (response.ok || [401, 403, 405].includes(response.status))) return true;
     return null;
   } catch {
     return null;
@@ -106,6 +110,8 @@ export function buildImportPayload(body = {}) {
     adapterId: knownAdapter,
     userId: String(body.userId || '').replace(/\D/g, '').slice(0, 20),
     authType,
+    browserCookie: authType === 'bearer' ? normalizeBrowserCookie(body.browserCookie) : '',
+    browserUserAgent: normalizeBrowserUserAgent(body.browserUserAgent),
     credential: (authType === 'bearer'
       ? credential.replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '')
       : credential.replace(/^Cookie:\s*/i, '')).trim().slice(0, 8192),
@@ -158,7 +164,9 @@ export function installImportRoutes(app, adminAuth) {
     if (req.body.authType !== undefined && !['cookie', 'bearer'].includes(req.body.authType)) {
       return res.status(400).json({ error: '浏览器导入仅支持 Cookie 或 Bearer 认证' });
     }
-    const payload = buildImportPayload(req.body);
+    let payload;
+    try { payload = buildImportPayload(req.body); }
+    catch (error) { return res.status(400).json({ error: error.message }); }
     if (!payload.baseUrl) return res.status(400).json({ error: '缺少站点地址' });
     try {
       const parsed = new URL(payload.baseUrl);
@@ -173,7 +181,8 @@ export function installImportRoutes(app, adminAuth) {
     const probe = {
       baseUrl: payload.baseUrl, panelType: payload.panelType, userId: payload.userId,
       authType: payload.authType, authTypeVerified: true, headerName: '', refreshMode: 'http', currency: 'auto',
-      credential: encrypt(payload.credential)
+      credential: encrypt(payload.credential),
+      browserCookie: encrypt(payload.browserCookie), browserUserAgent: payload.browserUserAgent
     };
     let verification;
     try {
@@ -203,7 +212,9 @@ export function installImportRoutes(app, adminAuth) {
             const shared = {
               name: payload.name || old?.name || payload.baseUrl.replace(/^https?:\/\//, ''),
               userId: payload.userId || old?.userId || '',
-              credential: encrypt(payload.credential),
+              credential: probe.credential,
+              browserCookie: probe.browserCookie,
+              browserUserAgent: payload.browserUserAgent,
               authType: payload.authType,
               authTypeVerified: true,
               headerName: '',

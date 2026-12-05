@@ -1,5 +1,6 @@
 // 签到/轮询失败统一分类：日志与 UI 依据 kind 显示明确原因，而不是一条含糊的 Error 文本。
 const RULES = [
+  ['unknown', /目标站点返回访问验证页/],
   ['already_checked', /已签到|已经签到|重复签到|already\s*(checked|signed)|checked\s*in/i],
   ['auth_expired', /HTTP 40[13]|未登录|登录已?失效|请先登录|Unauthorized|invalid\s+(access\s+)?token|无权进行此操作/i],
   ['rate_limited', /HTTP 429|过于频繁|rate\s*limit|太快/i],

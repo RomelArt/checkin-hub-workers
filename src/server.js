@@ -4,6 +4,7 @@ import { currentRuntime } from '../cf/context.js';
 import { encrypt, readStore, writeStore } from './store.js';
 import { estimateAccountCalls, newApiAuthType, refreshModelCatalog, refreshModelPrice, runAccount, runAll, safeUrl, testModelConnection } from './runner.js';
 import { APP_VERSION } from './version.js';
+import { normalizeBrowserCookie, normalizeBrowserUserAgent, sameOrigin } from './browserSession.js';
 import { installGateway } from './gateway.js';
 import { createSession, validSession } from './session.js';
 import { installImportRoutes } from './browserImport.js';
@@ -14,6 +15,10 @@ import { NOTIFIER_ACTIVE } from '../notifiers/webhook.js';
 import { gatewayStatistics } from './stats.js';
 import { browserAvailable, openBrowserLogin } from './browser.js';
 import { clearPriceAlerts, markPriceAlertsRead, priceAlertsView, scanPriceAlerts } from './price-alerts.js';
+
+function accountView({ credential, browserCookie, refreshCookie, pricingCookie, apiKey, models, ...account }) {
+  return { ...account, authType: account.panelType === 'generic' ? account.authType : newApiAuthType({ ...account, credential }), hasCredential: Boolean(credential), hasBrowserCookie: Boolean(browserCookie), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0 };
+}
 
 export function createApp({ password = process.env.ADMIN_PASSWORD || 'admin', sessionSecret = process.env.APP_SECRET || 'development-only-secret', staticFiles = false } = {}) {
 const app = express();
@@ -69,7 +74,7 @@ app.post('/api/logout', auth, (_req, res) => { res.setHeader('set-cookie', 'sess
 app.get('/api/dashboard', auth, (_req, res) => {
   const db = readStore();
   const tags = [...new Set([...(db.tags || []), ...db.accounts.flatMap(account => account.tags || [])])];
-  res.json({ accounts: db.accounts.map(({ credential, refreshCookie, pricingCookie, apiKey, models, ...x }) => ({ ...x, authType: x.panelType === 'generic' ? x.authType : newApiAuthType({ ...x, credential }), hasCredential: Boolean(credential), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0 })), tags, pollTags: db.pollTags || [], runs: db.runs.slice(0, 30), priceAlertUnreadCount: priceAlertsView(db).unreadCount });
+  res.json({ accounts: db.accounts.map(accountView), tags, pollTags: db.pollTags || [], runs: db.runs.slice(0, 30), priceAlertUnreadCount: priceAlertsView(db).unreadCount });
 });
 app.get('/api/stats', auth, (_req, res) => {
   const db = readStore();
@@ -105,10 +110,20 @@ app.post('/api/accounts', auth, (req, res) => {
   if (authType === 'bearer') credential = credential.replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '').trim();
   if (authType === 'cookie') credential = credential.replace(/^Cookie:\s*/i, '').trim();
   if (old?.credential && authType !== oldAuthType && !credential) return res.status(400).json({ error: '切换认证方式时，请填写对应的新登录凭据；原凭据已保留' });
+  const keepBrowserSession = old && panelType !== 'generic' && sameOrigin(old.baseUrl, b.baseUrl) && authType === oldAuthType && !credential && String(b.userId ?? '') === String(old.userId ?? '');
+  let browserCookie = keepBrowserSession ? old.browserCookie || '' : '';
+  let browserUserAgent = keepBrowserSession ? old.browserUserAgent || '' : '';
+  try {
+    if (b.browserCookie !== undefined) browserCookie = encrypt(normalizeBrowserCookie(b.browserCookie));
+    if (b.browserUserAgent !== undefined) browserUserAgent = normalizeBrowserUserAgent(b.browserUserAgent);
+  } catch (error) { return res.status(400).json({ error: error.message }); }
+  if (authType !== 'bearer' || panelType === 'generic') browserCookie = '';
+  if (panelType === 'generic') browserUserAgent = '';
   const tags = b.tags === undefined ? old?.tags || [] : Array.isArray(b.tags) ? b.tags : String(b.tags || '').split(/[,，]/);
   const account = {
     ...old, id: old?.id || crypto.randomUUID(), name: b.name.trim(), baseUrl: b.baseUrl.trim().replace(/\/$/, ''), inviteUrl: b.inviteUrl?.trim() || '', modelBaseUrl: b.modelBaseUrl?.trim().replace(/\/$/, '') || '', panelType, currency: b.currency || 'auto', userId: b.userId?.trim() || '', modelName: b.modelName !== undefined ? b.modelName.trim() : old?.modelName || '', tags: [...new Set(tags.map(x => String(x).trim()).filter(Boolean))].slice(0, 10), balancePath: b.balancePath?.trim() || '', balanceField: b.balanceField || 'balance', balanceDivisor: b.balanceDivisor || '1', checkinPath: b.checkinPath?.trim() || '', checkinMethod: b.checkinMethod || 'POST', authType, authTypeVerified: true, headerName: b.headerName || '', refreshPath: b.refreshPath?.trim() || '', refreshMode: b.refreshMode === 'browser' ? 'browser' : 'http', enabled: b.enabled !== false,
     credential: credential ? encrypt(credential) : old?.credential || '',
+    browserCookie, browserUserAgent,
     refreshCookie: b.refreshCookie ? encrypt(b.refreshCookie.replace(/^Cookie:\s*/i, '')) : old?.refreshCookie || '',
     pricingCookie: b.pricingCookie ? encrypt(b.pricingCookie.replace(/^Cookie:\s*/i, '')) : old?.pricingCookie || '',
     apiKey: b.apiKey ? encrypt(b.apiKey.replace(/^Bearer\s+/i, '')) : old?.apiKey || '', updatedAt: new Date().toISOString()
@@ -186,7 +201,7 @@ app.post('/api/accounts/:id/browser-open', auth, async (req, res) => {
     res.json(await openBrowserLogin(url.href));
   } catch (e) { res.status(503).json({ error: e.message }); }
 });
-app.post('/api/accounts/:id/:action', auth, async (req, res) => { try { res.json(await runAccount(req.params.id, req.params.action)); } catch (e) { res.status(400).json({ error: e.message }); } });
+app.post('/api/accounts/:id/:action', auth, async (req, res) => { try { res.json(accountView(await runAccount(req.params.id, req.params.action))); } catch (e) { res.status(400).json({ error: e.message }); } });
 app.post('/api/run-all/:action', auth, async (req, res) => { await runAll(req.params.action); res.json({ ok: true }); });
 
 return app;

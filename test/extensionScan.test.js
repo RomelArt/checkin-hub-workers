@@ -18,7 +18,7 @@ function makeProbe(fetch, storage = {}, origin = fixture.origin) {
   return vm.runInNewContext(`${probeSource}\nprobeInPage;`, {
     location: { origin }, document: { title: fixture.title },
     localStorage: storage.localStorage || emptyStorage, sessionStorage: storage.sessionStorage || emptyStorage,
-    fetch, AbortController, Date, setTimeout, clearTimeout
+    fetch, navigator: { userAgent: 'FixtureBrowser/1.0' }, AbortController, Date, setTimeout, clearTimeout
   });
 }
 function response(data, status = 200) { return { status, text: async () => JSON.stringify(data) }; }
@@ -30,7 +30,7 @@ async function makePopup({ inject, query, fetch, cookies, timerCap = 35 } = {}) 
     if (!nodes.has(selector)) nodes.set(selector, { value: '', textContent: '', innerHTML: '', disabled: false, open: false });
     return nodes.get(selector);
   };
-  const calls = { tabs: 0, injections: 0, cookies: 0, stored: [] };
+  const calls = { tabs: 0, injections: 0, cookies: 0, cookieFilters: [], stored: [] };
   const controls = { ids: [], picks: [], authorizations: [], verify: [] };
   const querySelectorAll = selector => {
     const html = node('#results').innerHTML;
@@ -61,7 +61,7 @@ async function makePopup({ inject, query, fetch, cookies, timerCap = 35 } = {}) 
         get(_keys, callback) { callback({ hubUrl: 'https://hub.example', importToken: 'fixture-import-token' }); },
         set(settings, callback) { calls.stored.push(settings); callback(); }
       } },
-      cookies: { getAll(_filter, callback) { calls.cookies++; callback(cookies || []); } },
+      cookies: { getAll(filter, callback) { calls.cookies++; calls.cookieFilters.push(filter); callback(cookies || []); } },
       tabs: { query(filter, callback) {
         calls.tabs++;
         if (query) query(filter, callback);
@@ -351,20 +351,23 @@ test('AnyRouter scan only GETs sign_in and does not trigger a real check-in', as
   assert.deepEqual(paths, ['/api/status', '/api/user/self', '/api/user/sign_in']);
 });
 
-test('Bearer import sends validated token only to configured hub without reading Cookie or persisting token', async () => {
+test('Bearer import preserves browser Cookie and user agent only in the configured hub payload', async () => {
   const token = 'fixture-validated-login-token';
   const requests = [];
   const popup = await makePopup({
-    inject(_request, callback) { callback([{ result: { ...fixture, authType: 'bearer', authCredential: token } }]); },
+    cookies: [{ name: 'session', value: 'fixture-session', path: '/' }, { name: 'acw_sc__v2', value: 'fixture-waf', path: '/api' }],
+    inject(_request, callback) { callback([{ result: { ...fixture, authType: 'bearer', authCredential: token, browserUserAgent: 'FixtureBrowser/1.0' } }]); },
     async fetch(url, options) {
       requests.push({ url, ...options });
       return { status: 200, json: async () => url.includes('/check?') ? { exists: false } : { result: 'created' } };
     }
   });
   await popup.runScan('current');
+  assert.equal(popup.calls.cookies, 0);
   assert.ok(!popup.node('#results').innerHTML.includes(token));
   await popup.importSelected();
-  assert.equal(popup.calls.cookies, 0);
+  assert.equal(popup.calls.cookies, 1);
+  assert.equal(popup.calls.cookieFilters[0].url, fixture.origin + '/api/user/self');
   assert.equal(popup.calls.stored.length, 0);
   assert.equal(requests.length, 2);
   assert.ok(requests.every(request => request.url.startsWith('https://hub.example/')));
@@ -372,6 +375,8 @@ test('Bearer import sends validated token only to configured hub without reading
   const payload = JSON.parse(requests[1].body);
   assert.equal(payload.authType, 'bearer');
   assert.equal(payload.credential, token);
+  assert.equal(payload.browserCookie, 'acw_sc__v2=fixture-waf; session=fixture-session');
+  assert.equal(payload.browserUserAgent, 'FixtureBrowser/1.0');
   assert.equal(payload.userId, '42');
   assert.equal(requests[1].headers.authorization, 'Bearer fixture-import-token');
   assert.equal(popup.getResults().length, 0);
@@ -392,6 +397,7 @@ test('Cookie import still reads browser cookies only when user starts import', a
   assert.equal(popup.calls.cookies, 1);
   assert.equal(imported.authType, 'cookie');
   assert.equal(imported.credential, 'session=fixture-cookie');
+  assert.equal(imported.browserCookie, '');
 });
 
 test('corrected user ID is revalidated with stored Bearer before import', async () => {
@@ -419,7 +425,7 @@ test('corrected user ID is revalidated with stored Bearer before import', async 
   assert.equal(attempts, 2);
   assert.equal(imported.authType, 'bearer');
   assert.equal(imported.credential, 'fixture-corrected-token');
-  assert.equal(popup.calls.cookies, 0);
+  assert.equal(popup.calls.cookies, 1);
 });
 
 test('manual user ID is tried before stale storage user IDs', async () => {
@@ -540,7 +546,7 @@ test('manual verification is read-only, blocks overlapping actions, and makes su
     async fetch() { hubRequests++; throw new Error('Verification must not contact hub'); }
   });
   await popup.runScan('current');
-  assert.equal(popup.node('#extensionVersion').textContent, 'v1.0.4');
+  assert.equal(popup.node('#extensionVersion').textContent, 'v1.0.5');
   assert.match(popup.node('#results').innerHTML, /class="authorization-input"[^>]*type="password"/);
   const site = popup.getResults()[0];
   const verify = popup.verifySiteAuthorization(site, 'Bearer fixture-manual-valid-token');

@@ -6,8 +6,11 @@ import { resolveAdapterForAccount } from '../adapters/registry.js';
 import { createAdapterContext } from '../adapters/context.js';
 import { classifyFailure } from '../adapters/failures.js';
 import { notifySafe } from '../notifiers/registry.js';
+import { browserSessionHeaders } from './browserSession.js';
+import { anyRouterChallengeCookie, mergeAnyRouterCookies } from './anyrouterChallenge.js';
 
 const failureStreaks = new Map();
+export const DEFAULT_BROWSER_USER_AGENT = 'Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36 Edg/136.0.0.0';
 
 const accountRunQueues = new Map();
 
@@ -93,6 +96,20 @@ export function isHtmlResponse(text, contentType = '') {
   return /text\/html/i.test(contentType) || /^\s*(?:<!doctype\s+html|<html\b)/i.test(String(text));
 }
 
+function htmlResponseMessage(text, status) {
+  const provider = /acw_sc__v2/i.test(text) ? '阿里云 ESA' : /cf-chl-|challenge-platform/i.test(text) ? 'Cloudflare' : '';
+  return provider
+    ? `目标站点返回访问验证页（${provider}，HTTP ${status}）；浏览器登录验证已通过时仍可能是云端访问限制`
+    : `接口返回网页而不是 JSON (HTTP ${status})`;
+}
+
+function isAnyRouterRequest(account, url) {
+  try {
+    const base = new URL(account.baseUrl);
+    return base.origin === 'https://anyrouter.top' && !base.username && !base.password && url.origin === base.origin && !url.username && !url.password;
+  } catch { return false; }
+}
+
 export function newApiAuthType(account) {
   const credential = decrypt(account.credential || '');
   // Older account forms saved their hidden generic default (bearer) even for
@@ -102,9 +119,10 @@ export function newApiAuthType(account) {
   return account.authType === 'bearer' && !legacyCookie ? 'bearer' : 'cookie';
 }
 
-export function newApiAuthHeaders(account) {
+export function newApiAuthHeaders(account, requestUrl = account.baseUrl) {
   const credential = decrypt(account.credential || '');
   return {
+    ...browserSessionHeaders(account, requestUrl),
     ...(newApiAuthType(account) === 'bearer'
       ? { authorization: `Bearer ${credential.replace(/^Bearer\s+/i, '')}` }
       : { cookie: credential }),
@@ -114,22 +132,44 @@ export function newApiAuthHeaders(account) {
 
 export async function call(account, endpoint, method, panelType = 'generic', retried = false) {
   const url = await safeUrl(account.baseUrl, endpoint);
+  const requestMethod = String(method || 'GET').toUpperCase();
+  const anyRouterSession = ['newapi', 'public'].includes(panelType) && isAnyRouterRequest(account, url);
+  if (anyRouterSession && requestMethod === 'POST' && url.pathname === '/api/user/sign_in') {
+    const self = await call(account, '/api/user/self', 'GET', 'newapi');
+    if (self?.success !== true || !self.data || String(self.data.id || '') !== String(account.userId || '') || !account.userId || readRemainingQuota(self) === undefined || isExpiredAuthentication(200, self)) {
+      throw new Error('签到前登录验证未通过，未发送签到请求');
+    }
+  }
   const headers = {
     accept: 'application/json, text/plain, */*',
     'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
     referer: `${account.baseUrl}/`,
-    'user-agent': 'Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36 Edg/136.0.0.0'
+    'user-agent': DEFAULT_BROWSER_USER_AGENT
   };
   const token = decrypt(account.credential);
   if (panelType === 'newapi') {
-    Object.assign(headers, newApiAuthHeaders(account));
+    Object.assign(headers, newApiAuthHeaders(account, url));
+  } else if (panelType === 'public') {
+    Object.assign(headers, browserSessionHeaders(account, url));
   } else if (panelType !== 'public') {
     if (account.authType === 'bearer') headers.authorization = `Bearer ${token}`;
     if (account.authType === 'cookie') headers.cookie = token;
     if (account.authType === 'header') headers[account.headerName || 'authorization'] = token;
   }
-  const response = await fetch(url, { method, headers, redirect: 'manual', signal: AbortSignal.timeout(15000) });
-  const text = await response.text();
+  const request = () => fetch(url, { method: requestMethod, headers, redirect: 'manual', signal: AbortSignal.timeout(15000) });
+  let response = await request();
+  let text = await response.text();
+  let renewedBrowserCookie = '';
+  if (anyRouterSession && requestMethod === 'GET' && isHtmlResponse(text, response.headers.get('content-type') || '')) {
+    const challenge = anyRouterChallengeCookie(url.origin, text);
+    if (challenge) {
+      const oldCookie = newApiAuthType(account) === 'bearer' ? decrypt(account.browserCookie || '') : decrypt(account.credential || '');
+      renewedBrowserCookie = mergeAnyRouterCookies(oldCookie, response.headers, challenge);
+      headers.cookie = mergeAnyRouterCookies(headers.cookie || '', response.headers, challenge);
+      response = await request();
+      text = await response.text();
+    }
+  }
   let data;
   try { data = JSON.parse(text); } catch {
     const html = isHtmlResponse(text, response.headers.get('content-type') || '');
@@ -137,7 +177,7 @@ export async function call(account, endpoint, method, panelType = 'generic', ret
     if ((html || loginRedirect) && !retried && panelType === 'generic' && await refreshBearer(account)) {
       return call(account, endpoint, method, panelType, true);
     }
-    throw new Error(html ? `接口返回网页而不是 JSON (HTTP ${response.status})` : loginRedirect ? `接口重定向到登录页面 (HTTP ${response.status})` : text.slice(0, 200) || `接口没有返回 JSON (HTTP ${response.status})`);
+    throw new Error(html ? htmlResponseMessage(text, response.status) : loginRedirect ? `接口重定向到登录页面 (HTTP ${response.status})` : text.slice(0, 200) || `接口没有返回 JSON (HTTP ${response.status})`);
   }
   if (isExpiredAuthentication(response.status, data) && !retried && panelType === 'generic' && await refreshBearer(account)) {
     return call(account, endpoint, method, panelType, true);
@@ -145,6 +185,10 @@ export async function call(account, endpoint, method, panelType = 'generic', ret
   if (!response.ok) {
     const message = data?.error?.message || data?.error || data?.message || data?.msg;
     throw new Error(message ? `${message} (HTTP ${response.status})` : `HTTP ${response.status}`);
+  }
+  if (renewedBrowserCookie && data?.success !== false && !isExpiredAuthentication(response.status, data)) {
+    if (newApiAuthType(account) === 'bearer') account.browserCookie = encrypt(renewedBrowserCookie);
+    else account.credential = encrypt(renewedBrowserCookie);
   }
   return data;
 }
@@ -454,6 +498,7 @@ async function runAccountUnlocked(id, action = 'poll') {
   if (!account || !account.enabled) throw new Error('账户不存在或已停用');
   const originalCredential = account.credential;
   const originalRefreshCookie = account.refreshCookie;
+  const originalBrowserCookie = account.browserCookie;
   const previousBalanceRaw = account.balanceRaw;
   const startedAt = new Date().toISOString();
   let run;
@@ -508,6 +553,7 @@ async function runAccountUnlocked(id, action = 'poll') {
           billing: 'call', price: saved.modelPrice.price, priceUnit: saved.modelPrice.priceUnit
         });
       }
+      if (account.browserCookie !== originalBrowserCookie && saved.browserCookie === originalBrowserCookie && saved.credential === originalCredential && saved.baseUrl === account.baseUrl && saved.authType === account.authType && saved.userId === account.userId) saved.browserCookie = account.browserCookie;
       if (account.credential !== originalCredential && saved.credential === originalCredential) saved.credential = account.credential;
       if (account.refreshCookie !== originalRefreshCookie && saved.refreshCookie === originalRefreshCookie) saved.refreshCookie = account.refreshCookie;
     }

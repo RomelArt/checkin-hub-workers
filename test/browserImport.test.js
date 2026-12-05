@@ -23,16 +23,16 @@ globalThis.fetch = async (input, init = {}) => {
   remoteRequests.push({ path, method: init.method || 'GET', headers });
   if (requiredAuth && path.startsWith('/api/user/')) {
     const allowed = headers.get('new-api-user') === '42' && (requiredAuth.type === 'bearer'
-      ? headers.get('authorization') === `Bearer ${requiredAuth.credential}` && !headers.has('cookie')
+      ? headers.get('authorization') === `Bearer ${requiredAuth.credential}` && (requiredAuth.browserCookie ? headers.get('cookie') === requiredAuth.browserCookie : !headers.has('cookie'))
       : headers.get('cookie') === requiredAuth.credential && !headers.has('authorization'));
     if (!allowed) return new Response(JSON.stringify({ success: false, message: 'Invalid authentication headers' }), { status: 401 });
   }
   const hit = upstream.get(path) || { status: 404, body: { message: 'Not Found' } };
-  return { ok: hit.status < 400, status: hit.status, headers: new Headers({ 'content-type': 'application/json' }), text: async () => JSON.stringify(hit.body) };
+  return { ok: hit.status < 400, status: hit.status, headers: new Headers({ 'content-type': hit.contentType || 'application/json' }), text: async () => hit.text ?? JSON.stringify(hit.body) };
 };
 
-const { installImportRoutes, rotateImportToken, revokeImportToken } = await import('../src/browserImport.js');
-const { decrypt, readStore } = await import('../src/store.js');
+const { installImportRoutes, rotateImportToken, revokeImportToken, verifyImportedAccount } = await import('../src/browserImport.js');
+const { decrypt, encrypt, readStore } = await import('../src/store.js');
 const { runAccount } = await import('../src/runner.js');
 
 const app = express();
@@ -340,4 +340,60 @@ test('browser import rejects arbitrary authentication modes before contacting th
   });
   assert.equal(response.status, 400);
   assert.equal(remoteRequests.length, 0);
+});
+
+test('Bearer imports preserve browser Cookie and User-Agent for metadata, verification and later check-in', async () => {
+  const previousCheckin = upstream.get('/api/user/checkin');
+  upstream.set('/api/user/checkin', { status: 200, body: { success: true, message: '签到成功' } });
+  requiredAuth = { type: 'bearer', credential: 'fixture-combined-token', browserCookie: 'acw_tc=fixture-clearance; session=fixture-browser-session' };
+  const browserUserAgent = 'Fixture Edge Browser/1.0';
+  try {
+    for (const adapterId of ['', 'new-api']) {
+      remoteRequests.length = 0;
+      const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, baseUrl: 'https://example.org', adapterId, authType: 'bearer', credential: requiredAuth.credential, browserCookie: requiredAuth.browserCookie, browserUserAgent }) });
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      assert.ok(remoteRequests.every(request => request.method === 'GET'));
+      const account = readStore().accounts.find(account => account.id === response.body.account.id);
+      assert.equal(decrypt(account.browserCookie), requiredAuth.browserCookie);
+      assert.equal(account.browserUserAgent, browserUserAgent);
+      assert.equal(account.refreshCookie, '');
+      assert.ok(!JSON.stringify(readStore()).includes(requiredAuth.browserCookie));
+      assert.ok(!JSON.stringify(response.body).includes(account.browserCookie));
+      assert.equal((await runAccount(account.id, 'poll')).lastStatus, 'ok');
+      assert.equal((await runAccount(account.id, 'checkin')).lastCheckinStatus, 'ok');
+      assert.ok(remoteRequests.every(request => request.headers.get('user-agent') === browserUserAgent && request.headers.get('cookie') === requiredAuth.browserCookie));
+      assert.ok(remoteRequests.filter(request => request.path === '/api/status').every(request => !request.headers.has('authorization') && !request.headers.has('new-api-user')));
+    }
+    const previous = readStore().accounts.find(account => account.baseUrl === 'https://example.org');
+    const failed = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, baseUrl: previous.baseUrl, authType: 'bearer', credential: 'wrong-fixture-token', browserCookie: 'wrong=fixture' }) });
+    assert.equal(failed.status, 400);
+    assert.equal(readStore().accounts.find(account => account.id === previous.id).browserCookie, previous.browserCookie);
+    requiredAuth = { type: 'cookie', credential: 'session=fixture-replaced-cookie' };
+    const replacement = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, baseUrl: previous.baseUrl, credential: requiredAuth.credential }) });
+    assert.equal(replacement.status, 200);
+    const cleared = readStore().accounts.find(account => account.id === previous.id);
+    assert.equal(cleared.browserCookie, '');
+    assert.equal(cleared.browserUserAgent, '');
+  } finally { requiredAuth = null; upstream.set('/api/user/checkin', previousCheckin); }
+});
+
+test('browser import rejects injected headers before upstream requests', async () => {
+  remoteRequests.length = 0;
+  const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, authType: 'bearer', credential: 'fixture-token', browserCookie: 'session=fixture\r\nx-secret: value' }) });
+  assert.equal(response.status, 400);
+  assert.equal(remoteRequests.length, 0);
+  assert.ok(!JSON.stringify(response.body).includes('x-secret'));
+});
+
+test('HTML and non-JSON check-in responses never confirm capability or trigger a write', async () => {
+  const previous = upstream.get('/api/user/checkin');
+  try {
+    for (const hit of [{ status: 200, contentType: 'text/html', text: '<html>acw_sc__v2 fixture</html>' }, { status: 403, contentType: 'text/html', text: '<html>challenge-platform fixture</html>' }, { status: 200, text: 'not json' }]) {
+      upstream.set('/api/user/checkin', hit);
+      remoteRequests.length = 0;
+      const result = await verifyImportedAccount({ ...goodPayload, authType: 'cookie', credential: encrypt(credential) });
+      assert.equal(result.checkinSupported, null);
+      assert.ok(remoteRequests.every(request => request.method === 'GET'));
+    }
+  } finally { upstream.set('/api/user/checkin', previous); }
 });

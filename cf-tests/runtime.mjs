@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { anyRouterChallengeCookie } from '../src/anyrouterChallenge.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const password = 'local-test-password-only';
@@ -10,7 +11,14 @@ const secret = 'local-test-encryption-key-32-characters-minimum';
 let checks = 0;
 let remoteCheckins = 0;
 let importAuthType = 'cookie';
+const anyrouterChallengeHtml = await fs.readFile(new URL('../test/fixtures/anyrouter-challenge.html', import.meta.url), 'utf8');
+const anyrouterChallengeValue = anyRouterChallengeCookie('https://anyrouter.top', anyrouterChallengeHtml);
+let anyrouterClearance = 'fixture-workers-clearance';
+let anyrouterSelfValid = true;
+let anyrouterPostHtml = false;
+let anyrouterRequireBrowserUserAgent = true;
 const remoteRequests = [];
+const anyRouterRequestsSince = index => remoteRequests.slice(index).filter(request => request.host === 'anyrouter.top');
 function check(value, message) { assert.ok(value, message); checks++; console.log(`PASS ${message}`); }
 const mfOptions = convertV4MiniflareOptions({
   unsafeInspectDurableObjects: true,
@@ -23,15 +31,22 @@ const mfOptions = convertV4MiniflareOptions({
   durableObjects: { HUB: { className: 'CheckinHub', useSQLite: true } },
   outboundService: async request => {
     const url = new URL(request.url);
-    remoteRequests.push({ host: url.hostname, path: url.pathname, method: request.method });
+    remoteRequests.push({ host: url.hostname, path: url.pathname, method: request.method, cookie: request.headers.get('cookie'), authorization: request.headers.get('authorization'), userAgent: request.headers.get('user-agent') });
     if (url.hostname === 'cloudflare-dns.com' && url.pathname === '/dns-query') {
       const ipv6 = ['AAAA', '28'].includes(url.searchParams.get('type'));
       return Response.json({ Status: 0, Question: [{ name: 'example.com', type: ipv6 ? 28 : 1 }], Answer: ipv6 ? [] : [{ name: 'example.com', type: 1, TTL: 300, data: '93.184.216.34' }] });
     }
     if (!['example.com', 'import.example.com', 'anyrouter.top'].includes(url.hostname)) return Response.json({ error: `Unexpected outbound destination: ${url.hostname}${url.pathname}` }, { status: 502 });
+    if (url.hostname === 'anyrouter.top') {
+      const browserCookie = request.headers.get('cookie') || '';
+      if (anyrouterRequireBrowserUserAgent && request.headers.get('user-agent') !== 'Fixture Workers Browser/1.0') return new Response('<html>fixture browser session required</html>', { headers: { 'content-type': 'text/html' } });
+      if (!browserCookie.includes(`acw_tc=${anyrouterClearance}`) || !browserCookie.includes(`acw_sc__v2=${anyrouterChallengeValue}`)) return new Response(anyrouterChallengeHtml, { headers: { 'content-type': 'text/html', 'set-cookie': `acw_tc=${anyrouterClearance}; Path=/` } });
+      if (url.pathname === '/api/user/self' && !anyrouterSelfValid) return Response.json({ success: true, data: { id: 999, quota: 2500000 } });
+      if (request.method === 'POST' && anyrouterPostHtml) return new Response(anyrouterChallengeHtml, { headers: { 'content-type': 'text/html' } });
+    }
     if (url.pathname === '/api/status') return Response.json({ success: true, data: { system_name: 'New API fixture', quota_per_unit: 500000 } });
     const bearerExpected = url.hostname === 'anyrouter.top' || (url.hostname === 'import.example.com' && importAuthType === 'bearer');
-    if (bearerExpected ? request.headers.get('authorization') !== 'Bearer fixture-workers-access-token' || request.headers.has('cookie') : !request.headers.get('cookie') || request.headers.has('authorization')) return Response.json({ message: 'unauthorized' }, { status: 401 });
+    if (bearerExpected ? request.headers.get('authorization') !== 'Bearer fixture-workers-access-token' || (url.hostname !== 'anyrouter.top' && request.headers.has('cookie')) : !request.headers.get('cookie') || request.headers.has('authorization')) return Response.json({ message: 'unauthorized' }, { status: 401 });
     if (url.pathname.startsWith('/api/user/') && request.headers.get('new-api-user') !== '123') return Response.json({ message: 'missing user id' }, { status: 401 });
     if (url.pathname === '/balance') return Response.json({ balance: 12.5 });
     if (url.pathname === '/checkin' && request.method === 'POST') { remoteCheckins++; return Response.json({ success: true, message: '签到成功' }); }
@@ -143,11 +158,49 @@ try {
   check((await json(`/api/accounts/${imported.account.id}/poll`, 'POST')).lastStatus === 'ok', 'persisted Bearer account sends Authorization and New-Api-User after eviction');
   check((await json(`/api/accounts/${imported.account.id}/checkin`, 'POST')).lastCheckinStatus === 'ok' && remoteCheckins === beforeImport + 1, 'Bearer check-in sends one authenticated POST');
   const beforeAnyrouter = remoteCheckins;
-  const anyrouterResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'AnyRouter 协议夹具', baseUrl: 'https://anyrouter.top', panelType: 'newapi', userId: '123', authType: 'bearer', credential: 'fixture-workers-access-token' }) });
+  const beforeAnyrouterRequests = remoteRequests.length;
+  const anyrouterResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'AnyRouter 协议夹具', baseUrl: 'https://anyrouter.top', panelType: 'newapi', userId: '123', authType: 'bearer', credential: 'fixture-workers-access-token', browserCookie: 'acw_tc=fixture-workers-clearance', browserUserAgent: 'Fixture Workers Browser/1.0' }) });
   const anyrouterImported = await anyrouterResponse.json();
   check(anyrouterResponse.ok && anyrouterImported.verification.checkinSupported === true && remoteCheckins === beforeAnyrouter, 'AnyRouter import verifies Bearer and probes sign_in without a write');
-  check((await json(`/api/accounts/${anyrouterImported.account.id}/checkin`, 'POST')).lastCheckinStatus === 'ok' && remoteCheckins === beforeAnyrouter + 1, 'AnyRouter account executes one sign_in POST');
+  const handshakeRequests = anyRouterRequestsSince(beforeAnyrouterRequests);
+  check(handshakeRequests.every(request => request.method === 'GET') && handshakeRequests[0].path === '/api/status' && handshakeRequests[1].path === '/api/status' && !handshakeRequests[0].cookie.includes('acw_sc__v2=') && handshakeRequests[1].cookie.includes(`acw_sc__v2=${anyrouterChallengeValue}`), 'AnyRouter import resolves one known read-only challenge before verification');
+  const combinedState = (await raw.exec('SELECT value FROM hub_state ORDER BY id')).map(row => row.value).join('');
+  const combinedAccount = JSON.parse(combinedState).accounts.find(account => account.id === anyrouterImported.account.id);
+  check(Boolean(combinedAccount.browserCookie) && !combinedState.includes('fixture-workers-clearance') && !combinedState.includes(anyrouterChallengeValue), 'supplemental browser Cookie and renewed challenge are encrypted in SQLite');
+  await mf.unsafeEvictDurableObject('checkin-hub-workers-test', 'CheckinHub', { name: 'main' });
+  const beforePersistedPoll = remoteRequests.length;
+  check((await json(`/api/accounts/${anyrouterImported.account.id}/poll`, 'POST')).lastStatus === 'ok' && anyRouterRequestsSince(beforePersistedPoll).every(request => request.cookie.includes(`acw_sc__v2=${anyrouterChallengeValue}`)), 'import saves the renewed probe Cookie and reuses it after eviction');
+  anyrouterClearance = 'fixture-workers-renewed-clearance';
+  const beforeCombinedCheckin = remoteRequests.length;
+  const combinedCheckin = await json(`/api/accounts/${anyrouterImported.account.id}/checkin`, 'POST');
+  check(combinedCheckin.lastCheckinStatus === 'ok' && remoteCheckins === beforeAnyrouter + 1, 'AnyRouter browser Cookie and User-Agent survive eviction for one sign_in POST');
+  check(JSON.stringify(anyRouterRequestsSince(beforeCombinedCheckin).slice(0, 3).map(request => [request.method, request.path])) === JSON.stringify([['GET', '/api/user/self'], ['GET', '/api/user/self'], ['POST', '/api/user/sign_in']]), 'expired AnyRouter clearance is renewed by two self GETs before one POST');
+  check(combinedCheckin.hasBrowserCookie && !('browserCookie' in combinedCheckin) && !('credential' in combinedCheckin), 'account action masks supplemental and primary credentials');
+  const combinedView = (await json('/api/dashboard')).accounts.find(account => account.id === anyrouterImported.account.id);
+  check(combinedView.hasBrowserCookie && !('browserCookie' in combinedView), 'dashboard masks supplemental browser Cookie');
+  check(remoteRequests.filter(request => request.host === 'anyrouter.top' && request.path === '/api/status').every(request => request.cookie.includes('acw_tc=') && request.userAgent === 'Fixture Workers Browser/1.0' && !request.authorization), 'same-origin public metadata carries browser session but no Bearer token');
   check(remoteRequests.filter(request => request.host === 'anyrouter.top' && request.method === 'POST').every(request => request.path === '/api/user/sign_in'), 'AnyRouter never posts to the standard checkin route');
+  await mf.unsafeEvictDurableObject('checkin-hub-workers-test', 'CheckinHub', { name: 'main' });
+  const beforeRenewedPoll = remoteRequests.length;
+  check((await json(`/api/accounts/${anyrouterImported.account.id}/poll`, 'POST')).lastStatus === 'ok' && anyRouterRequestsSince(beforeRenewedPoll).every(request => request.cookie.includes(`acw_tc=${anyrouterClearance}`)), 'runAccount persists renewed clearance across Durable Object eviction');
+  anyrouterSelfValid = false;
+  const beforeInvalidCheckin = remoteRequests.length;
+  const invalidCheckin = await json(`/api/accounts/${anyrouterImported.account.id}/checkin`, 'POST');
+  check(invalidCheckin.lastStatus === 'error' && anyRouterRequestsSince(beforeInvalidCheckin).every(request => request.method === 'GET') && remoteCheckins === beforeAnyrouter + 1, 'mismatched AnyRouter identity blocks every sign-in POST');
+  anyrouterSelfValid = true;
+  anyrouterPostHtml = true;
+  const beforePostHtml = remoteRequests.length;
+  const blockedPost = await json(`/api/accounts/${anyrouterImported.account.id}/checkin`, 'POST');
+  check(blockedPost.lastStatus === 'error' && blockedPost.lastError.includes('访问验证页') && anyRouterRequestsSince(beforePostHtml).filter(request => request.method === 'POST').length === 1, 'AnyRouter POST verification page is reported without retrying POST');
+  anyrouterPostHtml = false;
+  anyrouterRequireBrowserUserAgent = false;
+  const beforeLegacyAnyrouter = remoteRequests.length;
+  const legacyAnyrouterResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'AnyRouter 旧扩展夹具', baseUrl: 'https://anyrouter.top', panelType: 'newapi', adapterId: 'new-api', userId: '123', authType: 'bearer', credential: 'fixture-workers-access-token' }) });
+  const legacyAnyrouter = await legacyAnyrouterResponse.json();
+  const legacyAnyrouterRequests = anyRouterRequestsSince(beforeLegacyAnyrouter);
+  check(legacyAnyrouterResponse.ok && legacyAnyrouter.result === 'updated' && legacyAnyrouterRequests.every(request => request.method === 'GET') && new Set(legacyAnyrouterRequests.map(request => request.userAgent)).size === 1 && !legacyAnyrouterRequests[0].cookie && legacyAnyrouterRequests.some(request => request.cookie?.includes(`acw_sc__v2=${anyrouterChallengeValue}`)), 'extension 1.0.4 Bearer-only payload imports through one server challenge handshake');
+  const legacyState = (await raw.exec('SELECT value FROM hub_state WHERE id = 1'))[0].value;
+  check(Boolean(JSON.parse(legacyState).accounts.find(account => account.id === anyrouterImported.account.id).browserCookie) && !legacyState.includes(anyrouterChallengeValue), 'legacy extension import persists newly acquired WAF Cookie encrypted');
   await json(`/api/accounts/${anyrouterImported.account.id}`, 'DELETE');
   await json('/api/import/token', 'DELETE');
   const revoked = await mf.dispatchFetch('https://hub.example/api/import/check?baseUrl=https://import.example.com', { headers: { authorization: `Bearer ${rotated.token}` } });

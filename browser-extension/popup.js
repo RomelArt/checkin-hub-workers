@@ -233,6 +233,7 @@ function probeInPage(hubOrigin, limits = {}) {
     return {
       origin: location.origin,
       title: String(document.title || '').slice(0, 80),
+      browserUserAgent: typeof navigator === 'undefined' ? '' : String(navigator.userAgent || '').slice(0, 1024),
       status, self: sanitize(self), checkin: sanitize(checkin), authType, authCredential, authDiagnostics,
       userId: candidates[0] || '',
       candidates,
@@ -255,7 +256,7 @@ async function probeTab(tab, hubUrl, userId = '', authorization = '') {
     if (probe.isHub) return null;
     if (probe.originMismatch) throw new Error('目标标签页已切换站点，请重新扫描；未发送登录凭据');
     if (probe.inputError) throw new Error(probe.inputError);
-    const site = { ...detectSite(probe), tabId: tab.tabId ?? tab.id, candidates: probe.candidates || [], authType: probe.authType === 'bearer' ? 'bearer' : 'cookie', authCredential: probe.authType === 'bearer' ? probe.authCredential || '' : '', authDiagnostics: probe.authDiagnostics || null };
+    const site = { ...detectSite(probe), tabId: tab.tabId ?? tab.id, candidates: probe.candidates || [], authType: probe.authType === 'bearer' ? 'bearer' : 'cookie', authCredential: probe.authType === 'bearer' ? probe.authCredential || '' : '', browserUserAgent: String(probe.browserUserAgent || '').slice(0, 1024), authDiagnostics: probe.authDiagnostics || null };
     if (site.status === 'unsupported' && (probe.timedOut || probe.errors?.length)) {
       site.status = 'error';
       site.error = probe.timedOut ? '扫描超时：站点接口未及时响应，请刷新网页后重试' : probe.errors[0];
@@ -313,7 +314,7 @@ function renderResults() {
         ${badge(site)}
       </div>
       <p class="desc">${escapeHtml(describeSite(site))}</p>
-      ${site.authDiagnostics ? `<p class="hint">认证探测：Cookie ${Number(site.authDiagnostics.cookieAttempts) || 0} 次 · 找到登录令牌 ${Number(site.authDiagnostics.storedTokens) || 0} 个 · Bearer ${Number(site.authDiagnostics.bearerAttempts) || 0} 次</p>` : ''}
+      ${site.authDiagnostics ? `<p class="hint">认证探测：仅 Cookie ${Number(site.authDiagnostics.cookieAttempts) || 0} 次 · 找到登录令牌 ${Number(site.authDiagnostics.storedTokens) || 0} 个 · Bearer ${Number(site.authDiagnostics.bearerAttempts) || 0} 次（同时携带浏览器 Cookie）</p>` : ''}
       ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">以目标网页 self 请求的 New-Api-User 为准。自动识别失败时，可在下面填写同一请求的 Authorization，再点验证。</p><label>网页登录 Authorization（可选）<input class="authorization-input" data-origin="${site.origin}" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer …；只填在此处，无需发到聊天"></label><button class="verify-auth" data-origin="${site.origin}" ${authBusy || scanBusy ? 'disabled' : ''}>验证网页登录</button><p class="hint">仅向当前站点验证，验证成功后再由你点击「加入积分台」。不会保存到扩展设置。</p>` : ''}
       ${site.error ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
     </div>`).join('') || '<p class="hint">还没有扫描结果。</p>';
@@ -427,15 +428,14 @@ async function importSelected() {
         Object.assign(site, verified);
       }
       const authType = site.authType === 'bearer' ? 'bearer' : 'cookie';
-      let credential = site.authCredential || '';
-      if (authType === 'cookie') {
-        const cookies = await withTimeout(callApi(chrome.cookies.getAll.bind(chrome.cookies), { url: origin }), 5000, '读取登录 Cookie 超时，请重新扫描');
-        credential = (cookies || []).map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
-      }
+      // Bearer 探测也使用 credentials:include；保留同一请求携带的会话/防护 Cookie。
+      const cookies = await withTimeout(callApi(chrome.cookies.getAll.bind(chrome.cookies), { url: `${origin}/api/user/self` }), 5000, '读取登录 Cookie 超时，请重新扫描');
+      const cookieHeader = (cookies || []).slice().sort((a, b) => (b.path || '/').length - (a.path || '/').length).map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
+      const credential = authType === 'cookie' ? cookieHeader : site.authCredential || '';
       if (!credential) throw new Error('未读取到可用的登录凭据，请刷新目标网页并重新扫描');
       const response = await hubFetch('/api/import/account', {
         method: 'POST',
-        body: JSON.stringify({ name: site.name, baseUrl: origin, panelType: site.panelType, userId: site.userId, authType, credential, detectedBalance: site.balance, checkinSupported: site.checkinSupported })
+        body: JSON.stringify({ name: site.name, baseUrl: origin, panelType: site.panelType, userId: site.userId, authType, credential, browserCookie: authType === 'bearer' ? cookieHeader : '', browserUserAgent: site.browserUserAgent || '', detectedBalance: site.balance, checkinSupported: site.checkinSupported })
       });
       if (response.status !== 200) throw new Error(response.data.error || `导入失败 HTTP ${response.status}`);
       const label = response.data.result === 'created' ? '已加入' : '已更新登录态';
@@ -498,7 +498,7 @@ $('#scanAll').onclick = () => runScan('all');
 $('#importBtn').onclick = importSelected;
 
 (async () => {
-  $('#extensionVersion').textContent = `v${chrome.runtime.getManifest?.().version || '1.0.4'}`;
+  $('#extensionVersion').textContent = `v${chrome.runtime.getManifest?.().version || '1.0.5'}`;
   settings = await loadSettings();
   if (settings.hubUrl) $('#settingsHint').textContent = `已保存：${settings.hubUrl}`;
   renderResults();

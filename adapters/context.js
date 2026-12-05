@@ -1,5 +1,6 @@
 import { decrypt, encrypt } from '../src/store.js';
-import { newApiAuthType, safeUrl } from '../src/runner.js';
+import { DEFAULT_BROWSER_USER_AGENT, newApiAuthType, safeUrl } from '../src/runner.js';
+import { browserSessionHeaders } from '../src/browserSession.js';
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -7,11 +8,12 @@ const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 // （HTTPS 限制 + SSRF 防护 + 超时 + redirect 限制）。dryRun 时任何
 // 非只读方法都会被直接拦截，保证扫描/探测路径不可能产生写请求。
 export function createAdapterContext(account, { dryRun = false, storageHints = null, now = new Date() } = {}) {
+  const newApiSession = ['newapi', 'auto'].includes(account.panelType) || ['new-api', 'one-api'].includes(account.adapterId);
   const context = {
     baseUrl: account.baseUrl,
     userId: account.userId || '',
     credential: decrypt(account.credential || ''),
-    authType: ['newapi', 'auto'].includes(account.panelType) || ['new-api', 'one-api'].includes(account.adapterId) ? newApiAuthType(account) : account.authType || 'cookie',
+    authType: newApiSession ? newApiAuthType(account) : account.authType || 'cookie',
     headerName: account.headerName || '',
     dryRun: Boolean(dryRun),
     storageHints,
@@ -27,11 +29,12 @@ export function createAdapterContext(account, { dryRun = false, storageHints = n
     const url = await safeUrl(context.baseUrl, path);
     const headers = {
       accept: 'application/json, text/plain, */*',
-      'user-agent': 'Mozilla/5.0 (Linux; Android 6.0; Nexus 5) AppleWebKit/537.36 Chrome/136.0.0.0 Mobile Safari/537.36',
+      'user-agent': DEFAULT_BROWSER_USER_AGENT,
       referer: `${context.baseUrl}/`,
       ...context.extraHeaders,
       ...options.headers
     };
+    if (newApiSession) Object.assign(headers, browserSessionHeaders(account, url));
     if (options.auth !== false) {
       if (context.authType === 'bearer') headers.authorization = `Bearer ${context.credential}`;
       else if (context.authType === 'cookie') headers.cookie = context.credential;
