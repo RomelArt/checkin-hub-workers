@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
-import { decrypt, encrypt, mutateStore, readStore } from './store.js';
-import { call, formatQuota, readRemainingQuota, safeUrl } from './runner.js';
+import { encrypt, mutateStore, readStore } from './store.js';
+import { call, formatQuota, newApiAuthHeaders, readRemainingQuota, safeUrl } from './runner.js';
 import { getRegistry } from '../adapters/registry.js';
 import { createAdapterContext } from '../adapters/context.js';
+import { newApiCheckinPath } from './newApiProtocol.js';
 
 const AUTO_CHECKIN_TAG = '自动签到';
 
@@ -57,10 +58,10 @@ function rateLimited(ip) {
 // “路由不存在”和“方法不允许”，所以返回 true（确认支持）/ null（未确认）。
 async function probeCheckinEndpoint(account) {
   try {
-    const url = await safeUrl(account.baseUrl, '/api/user/checkin');
+    const url = await safeUrl(account.baseUrl, newApiCheckinPath(account.baseUrl));
     const response = await fetch(url, {
       method: 'GET',
-      headers: { accept: 'application/json, text/plain, */*', cookie: decrypt(account.credential), 'new-api-user': String(account.userId || ''), referer: `${account.baseUrl}/` },
+      headers: { accept: 'application/json, text/plain, */*', ...newApiAuthHeaders(account), referer: `${account.baseUrl}/` },
       redirect: 'manual', signal: AbortSignal.timeout(15000)
     });
     await response.text().catch(() => '');
@@ -97,12 +98,17 @@ export function buildImportPayload(body = {}) {
   const baseUrl = String(body.baseUrl || '').trim().replace(/\/+$/, '');
   const requestedAdapter = String(body.adapterId || '').trim();
   const knownAdapter = requestedAdapter && getRegistry().get(requestedAdapter) ? requestedAdapter : '';
+  const authType = body.authType === 'bearer' ? 'bearer' : 'cookie';
+  const credential = String(body.credential || '').trim();
   return {
     baseUrl,
     panelType: body.panelType === 'generic' ? 'generic' : 'newapi',
     adapterId: knownAdapter,
     userId: String(body.userId || '').replace(/\D/g, '').slice(0, 20),
-    credential: String(body.credential || '').replace(/^Cookie:\s*/i, '').trim().slice(0, 8192),
+    authType,
+    credential: (authType === 'bearer'
+      ? credential.replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '')
+      : credential.replace(/^Cookie:\s*/i, '')).trim().slice(0, 8192),
     name: String(body.name || '').trim().slice(0, 60),
     tags: sanitizedTags(body.tags)
   };
@@ -149,6 +155,9 @@ export function installImportRoutes(app, adminAuth) {
   });
 
   app.post('/api/import/account', importAuth, async (req, res) => {
+    if (req.body.authType !== undefined && !['cookie', 'bearer'].includes(req.body.authType)) {
+      return res.status(400).json({ error: '浏览器导入仅支持 Cookie 或 Bearer 认证' });
+    }
     const payload = buildImportPayload(req.body);
     if (!payload.baseUrl) return res.status(400).json({ error: '缺少站点地址' });
     try {
@@ -163,7 +172,7 @@ export function installImportRoutes(app, adminAuth) {
 
     const probe = {
       baseUrl: payload.baseUrl, panelType: payload.panelType, userId: payload.userId,
-      authType: 'cookie', headerName: '', refreshMode: 'http', currency: 'auto',
+      authType: payload.authType, authTypeVerified: true, headerName: '', refreshMode: 'http', currency: 'auto',
       credential: encrypt(payload.credential)
     };
     let verification;
@@ -171,7 +180,9 @@ export function installImportRoutes(app, adminAuth) {
       if (payload.adapterId) {
         // 声明式/自定义 adapter：用适配器自身的余额实现做导入验证。
         const adapter = getRegistry().get(payload.adapterId);
-        probe.authType = adapter.auth === 'configurable' ? 'cookie' : adapter.auth;
+        if (adapter.auth !== 'configurable' && adapter.auth !== payload.authType) {
+          throw new Error('所选适配器不支持该登录认证方式');
+        }
         const result = await adapter.run(createAdapterContext(probe, { dryRun: true }), probe, 'poll');
         verification = { balance: result.balance, rawBalance: result.rawBalance, checkinSupported: await probeCheckinEndpoint(probe) };
       } else {
@@ -193,6 +204,9 @@ export function installImportRoutes(app, adminAuth) {
               name: payload.name || old?.name || payload.baseUrl.replace(/^https?:\/\//, ''),
               userId: payload.userId || old?.userId || '',
               credential: encrypt(payload.credential),
+              authType: payload.authType,
+              authTypeVerified: true,
+              headerName: '',
               adapterId: payload.adapterId || (payload.panelType === 'generic' ? 'generic-json' : 'new-api'),
               tags: [...new Set([...(old?.tags || []), ...payload.tags])].slice(0, 10),
               source: 'browser-import',

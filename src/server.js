@@ -2,7 +2,8 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { currentRuntime } from '../cf/context.js';
 import { encrypt, readStore, writeStore } from './store.js';
-import { estimateAccountCalls, refreshModelCatalog, refreshModelPrice, runAccount, runAll, safeUrl, testModelConnection } from './runner.js';
+import { estimateAccountCalls, newApiAuthType, refreshModelCatalog, refreshModelPrice, runAccount, runAll, safeUrl, testModelConnection } from './runner.js';
+import { APP_VERSION } from './version.js';
 import { installGateway } from './gateway.js';
 import { createSession, validSession } from './session.js';
 import { installImportRoutes } from './browserImport.js';
@@ -43,7 +44,7 @@ app.post('/api/discover', auth, async (req, res) => {
     res.json({ match: { adapterId: match.adapterId, confidence: match.confidence, reasons: match.reasons || [] }, discovery });
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
-app.get('/health', (_req, res) => res.json({ ok: true }));
+app.get('/health', (_req, res) => res.json({ ok: true, version: APP_VERSION }));
 app.get('/browser', auth, (_req, res) => currentRuntime() ? res.status(501).json({ error: 'Cloudflare 免费版不运行服务器浏览器，请使用原项目的本地浏览器扩展导入登录凭据。' }) : res.redirect('/browser/vnc.html?path=browser/websockify&autoconnect=true&resize=scale'));
 app.use('/browser', auth, express.static(process.env.BROWSER_WEB_ROOT || '/usr/share/novnc'));
 app.get('/api/public/invites', (_req, res) => {
@@ -68,7 +69,7 @@ app.post('/api/logout', auth, (_req, res) => { res.setHeader('set-cookie', 'sess
 app.get('/api/dashboard', auth, (_req, res) => {
   const db = readStore();
   const tags = [...new Set([...(db.tags || []), ...db.accounts.flatMap(account => account.tags || [])])];
-  res.json({ accounts: db.accounts.map(({ credential, refreshCookie, pricingCookie, apiKey, models, ...x }) => ({ ...x, hasCredential: Boolean(credential), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0 })), tags, pollTags: db.pollTags || [], runs: db.runs.slice(0, 30), priceAlertUnreadCount: priceAlertsView(db).unreadCount });
+  res.json({ accounts: db.accounts.map(({ credential, refreshCookie, pricingCookie, apiKey, models, ...x }) => ({ ...x, authType: x.panelType === 'generic' ? x.authType : newApiAuthType({ ...x, credential }), hasCredential: Boolean(credential), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0 })), tags, pollTags: db.pollTags || [], runs: db.runs.slice(0, 30), priceAlertUnreadCount: priceAlertsView(db).unreadCount });
 });
 app.get('/api/stats', auth, (_req, res) => {
   const db = readStore();
@@ -95,10 +96,19 @@ app.post('/api/accounts', auth, (req, res) => {
   const b = req.body;
   if (!b.name || !b.baseUrl) return res.status(400).json({ error: '名称和站点地址必填' });
   const db = readStore(); const old = b.id && db.accounts.find(x => x.id === b.id);
+  const panelType = b.panelType || old?.panelType || 'auto';
+  const oldAuthType = old && (old.panelType === 'generic' ? old.authType || 'bearer' : newApiAuthType(old));
+  const authType = b.authType || oldAuthType || (panelType === 'generic' ? 'bearer' : 'cookie');
+  const allowedAuthTypes = panelType === 'generic' ? ['bearer', 'cookie', 'header', 'none'] : ['bearer', 'cookie'];
+  if (!allowedAuthTypes.includes(authType)) return res.status(400).json({ error: '所选面板不支持此认证方式' });
+  let credential = String(b.credential || '').trim();
+  if (authType === 'bearer') credential = credential.replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '').trim();
+  if (authType === 'cookie') credential = credential.replace(/^Cookie:\s*/i, '').trim();
+  if (old?.credential && authType !== oldAuthType && !credential) return res.status(400).json({ error: '切换认证方式时，请填写对应的新登录凭据；原凭据已保留' });
   const tags = b.tags === undefined ? old?.tags || [] : Array.isArray(b.tags) ? b.tags : String(b.tags || '').split(/[,，]/);
   const account = {
-    ...old, id: old?.id || crypto.randomUUID(), name: b.name.trim(), baseUrl: b.baseUrl.trim().replace(/\/$/, ''), inviteUrl: b.inviteUrl?.trim() || '', modelBaseUrl: b.modelBaseUrl?.trim().replace(/\/$/, '') || '', panelType: b.panelType || 'auto', currency: b.currency || 'auto', userId: b.userId?.trim() || '', modelName: b.modelName !== undefined ? b.modelName.trim() : old?.modelName || '', tags: [...new Set(tags.map(x => String(x).trim()).filter(Boolean))].slice(0, 10), balancePath: b.balancePath?.trim() || '', balanceField: b.balanceField || 'balance', balanceDivisor: b.balanceDivisor || '1', checkinPath: b.checkinPath?.trim() || '', checkinMethod: b.checkinMethod || 'POST', authType: b.authType || 'bearer', headerName: b.headerName || '', refreshPath: b.refreshPath?.trim() || '', refreshMode: b.refreshMode === 'browser' ? 'browser' : 'http', enabled: b.enabled !== false,
-    credential: b.credential ? encrypt(b.credential.replace(/^Bearer\s+/i, '')) : old?.credential || '',
+    ...old, id: old?.id || crypto.randomUUID(), name: b.name.trim(), baseUrl: b.baseUrl.trim().replace(/\/$/, ''), inviteUrl: b.inviteUrl?.trim() || '', modelBaseUrl: b.modelBaseUrl?.trim().replace(/\/$/, '') || '', panelType, currency: b.currency || 'auto', userId: b.userId?.trim() || '', modelName: b.modelName !== undefined ? b.modelName.trim() : old?.modelName || '', tags: [...new Set(tags.map(x => String(x).trim()).filter(Boolean))].slice(0, 10), balancePath: b.balancePath?.trim() || '', balanceField: b.balanceField || 'balance', balanceDivisor: b.balanceDivisor || '1', checkinPath: b.checkinPath?.trim() || '', checkinMethod: b.checkinMethod || 'POST', authType, authTypeVerified: true, headerName: b.headerName || '', refreshPath: b.refreshPath?.trim() || '', refreshMode: b.refreshMode === 'browser' ? 'browser' : 'http', enabled: b.enabled !== false,
+    credential: credential ? encrypt(credential) : old?.credential || '',
     refreshCookie: b.refreshCookie ? encrypt(b.refreshCookie.replace(/^Cookie:\s*/i, '')) : old?.refreshCookie || '',
     pricingCookie: b.pricingCookie ? encrypt(b.pricingCookie.replace(/^Cookie:\s*/i, '')) : old?.pricingCookie || '',
     apiKey: b.apiKey ? encrypt(b.apiKey.replace(/^Bearer\s+/i, '')) : old?.apiKey || '', updatedAt: new Date().toISOString()

@@ -9,6 +9,7 @@ const password = 'local-test-password-only';
 const secret = 'local-test-encryption-key-32-characters-minimum';
 let checks = 0;
 let remoteCheckins = 0;
+let importAuthType = 'cookie';
 const remoteRequests = [];
 function check(value, message) { assert.ok(value, message); checks++; console.log(`PASS ${message}`); }
 const mfOptions = convertV4MiniflareOptions({
@@ -27,13 +28,15 @@ const mfOptions = convertV4MiniflareOptions({
       const ipv6 = ['AAAA', '28'].includes(url.searchParams.get('type'));
       return Response.json({ Status: 0, Question: [{ name: 'example.com', type: ipv6 ? 28 : 1 }], Answer: ipv6 ? [] : [{ name: 'example.com', type: 1, TTL: 300, data: '93.184.216.34' }] });
     }
-    if (!['example.com', 'import.example.com'].includes(url.hostname)) return Response.json({ error: `Unexpected outbound destination: ${url.hostname}${url.pathname}` }, { status: 502 });
-    if (!request.headers.get('cookie')) return Response.json({ message: 'unauthorized' }, { status: 401 });
+    if (!['example.com', 'import.example.com', 'anyrouter.top'].includes(url.hostname)) return Response.json({ error: `Unexpected outbound destination: ${url.hostname}${url.pathname}` }, { status: 502 });
+    if (url.pathname === '/api/status') return Response.json({ success: true, data: { system_name: 'New API fixture', quota_per_unit: 500000 } });
+    const bearerExpected = url.hostname === 'anyrouter.top' || (url.hostname === 'import.example.com' && importAuthType === 'bearer');
+    if (bearerExpected ? request.headers.get('authorization') !== 'Bearer fixture-workers-access-token' || request.headers.has('cookie') : !request.headers.get('cookie') || request.headers.has('authorization')) return Response.json({ message: 'unauthorized' }, { status: 401 });
+    if (url.pathname.startsWith('/api/user/') && request.headers.get('new-api-user') !== '123') return Response.json({ message: 'missing user id' }, { status: 401 });
     if (url.pathname === '/balance') return Response.json({ balance: 12.5 });
     if (url.pathname === '/checkin' && request.method === 'POST') { remoteCheckins++; return Response.json({ success: true, message: '签到成功' }); }
-    if (url.pathname === '/api/status') return Response.json({ success: true, data: { system_name: 'New API fixture', quota_per_unit: 500000 } });
     if (url.pathname === '/api/user/self') return Response.json({ success: true, data: { id: 123, quota: 2500000 } });
-    if (url.pathname === '/api/user/checkin') {
+    if (url.pathname === (url.hostname === 'anyrouter.top' ? '/api/user/sign_in' : '/api/user/checkin')) {
       if (request.method === 'POST') remoteCheckins++;
       return Response.json({ success: true, message: request.method === 'POST' ? '签到成功' : 'checkin supported', data: {} });
     }
@@ -128,6 +131,24 @@ try {
   const imported = await importResponse.json();
   check(importResponse.ok && imported.result === 'created', `original extension import verifies and saves New API credentials (${imported.error || imported.result})`);
   check(remoteCheckins === beforeImport, 'extension import probes capability without triggering a check-in');
+  importAuthType = 'bearer';
+  const bearerResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: '扩展 Bearer 夹具', baseUrl: 'https://import.example.com', panelType: 'newapi', adapterId: 'new-api', userId: '123', authType: 'bearer', credential: 'fixture-workers-access-token' }) });
+  const bearerImported = await bearerResponse.json();
+  check(bearerResponse.ok && bearerImported.result === 'updated' && bearerImported.account.id === imported.account.id, 'Bearer import replaces Cookie authentication on the existing account');
+  check(remoteCheckins === beforeImport, 'Bearer import remains read-only');
+  const bearerSaved = await raw.exec('SELECT value FROM hub_state WHERE id = 1');
+  const bearerAccount = JSON.parse(bearerSaved[0].value).accounts.find(account => account.id === imported.account.id);
+  check(bearerAccount.authType === 'bearer' && bearerAccount.authTypeVerified && !bearerSaved[0].value.includes('fixture-workers-access-token'), 'Bearer mode and encrypted credential are persisted together');
+  await mf.unsafeEvictDurableObject('checkin-hub-workers-test', 'CheckinHub', { name: 'main' });
+  check((await json(`/api/accounts/${imported.account.id}/poll`, 'POST')).lastStatus === 'ok', 'persisted Bearer account sends Authorization and New-Api-User after eviction');
+  check((await json(`/api/accounts/${imported.account.id}/checkin`, 'POST')).lastCheckinStatus === 'ok' && remoteCheckins === beforeImport + 1, 'Bearer check-in sends one authenticated POST');
+  const beforeAnyrouter = remoteCheckins;
+  const anyrouterResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'AnyRouter 协议夹具', baseUrl: 'https://anyrouter.top', panelType: 'newapi', userId: '123', authType: 'bearer', credential: 'fixture-workers-access-token' }) });
+  const anyrouterImported = await anyrouterResponse.json();
+  check(anyrouterResponse.ok && anyrouterImported.verification.checkinSupported === true && remoteCheckins === beforeAnyrouter, 'AnyRouter import verifies Bearer and probes sign_in without a write');
+  check((await json(`/api/accounts/${anyrouterImported.account.id}/checkin`, 'POST')).lastCheckinStatus === 'ok' && remoteCheckins === beforeAnyrouter + 1, 'AnyRouter account executes one sign_in POST');
+  check(remoteRequests.filter(request => request.host === 'anyrouter.top' && request.method === 'POST').every(request => request.path === '/api/user/sign_in'), 'AnyRouter never posts to the standard checkin route');
+  await json(`/api/accounts/${anyrouterImported.account.id}`, 'DELETE');
   await json('/api/import/token', 'DELETE');
   const revoked = await mf.dispatchFetch('https://hub.example/api/import/check?baseUrl=https://import.example.com', { headers: { authorization: `Bearer ${rotated.token}` } });
   check(revoked.status === 401, 'revoked import token can no longer access import APIs');

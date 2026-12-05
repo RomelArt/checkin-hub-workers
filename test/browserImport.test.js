@@ -15,14 +15,25 @@ const upstream = new Map(Object.entries({
 }));
 
 const realFetch = globalThis.fetch;
-globalThis.fetch = async (input) => {
+const remoteRequests = [];
+let requiredAuth = null;
+globalThis.fetch = async (input, init = {}) => {
   const path = new URL(String(input instanceof Request ? input.url : input)).pathname;
+  const headers = new Headers(init.headers);
+  remoteRequests.push({ path, method: init.method || 'GET', headers });
+  if (requiredAuth && path.startsWith('/api/user/')) {
+    const allowed = headers.get('new-api-user') === '42' && (requiredAuth.type === 'bearer'
+      ? headers.get('authorization') === `Bearer ${requiredAuth.credential}` && !headers.has('cookie')
+      : headers.get('cookie') === requiredAuth.credential && !headers.has('authorization'));
+    if (!allowed) return new Response(JSON.stringify({ success: false, message: 'Invalid authentication headers' }), { status: 401 });
+  }
   const hit = upstream.get(path) || { status: 404, body: { message: 'Not Found' } };
   return { ok: hit.status < 400, status: hit.status, headers: new Headers({ 'content-type': 'application/json' }), text: async () => JSON.stringify(hit.body) };
 };
 
 const { installImportRoutes, rotateImportToken, revokeImportToken } = await import('../src/browserImport.js');
-const { readStore } = await import('../src/store.js');
+const { decrypt, readStore } = await import('../src/store.js');
+const { runAccount } = await import('../src/runner.js');
 
 const app = express();
 app.use(express.json());
@@ -246,4 +257,87 @@ test('imports record the resolved adapter on the account', () => {
   const legacy = readStore().accounts.find(x => x.baseUrl === 'https://example.com');
   assert.equal(legacy.adapterId, 'new-api');
   assert.equal(legacy.source, 'browser-import');
+});
+
+test('Bearer imports retain the authentication mode for verification, balance and check-in', async () => {
+  const previousCheckin = upstream.get('/api/user/checkin');
+  upstream.set('/api/user/checkin', { status: 200, body: { success: true, message: '签到成功' } });
+  requiredAuth = { type: 'bearer', credential: 'fixture-browser-access-token' };
+  try {
+    for (const adapterId of ['', 'new-api', 'one-api']) {
+      remoteRequests.length = 0;
+      const response = await callApi('/api/import/account', {
+        method: 'POST', headers: authHeaders,
+        body: JSON.stringify({ ...goodPayload, baseUrl: 'https://example.net', adapterId, authType: 'bearer', credential: `Authorization: Bearer ${requiredAuth.credential}` })
+      });
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      assert.equal(response.body.verification.checkinSupported, true);
+      assert.ok(remoteRequests.every(request => request.method === 'GET'), 'import must remain read-only');
+      const account = readStore().accounts.find(x => x.id === response.body.account.id);
+      assert.equal(account.authType, 'bearer');
+      assert.equal(decrypt(account.credential), requiredAuth.credential);
+      assert.ok(!JSON.stringify(readStore()).includes(requiredAuth.credential), 'token must stay encrypted in storage');
+      assert.ok(!JSON.stringify(response.body).includes(requiredAuth.credential));
+      const polled = await runAccount(account.id, 'poll');
+      assert.equal(polled.lastStatus, 'ok', polled.lastError);
+      const checked = await runAccount(account.id, 'checkin');
+      assert.equal(checked.lastCheckinStatus, 'ok', checked.lastError);
+      const authenticated = remoteRequests.filter(request => request.path.startsWith('/api/user/'));
+      assert.ok(authenticated.some(request => request.path === '/api/user/checkin' && request.method === 'POST'));
+      assert.ok(authenticated.every(request => request.headers.get('authorization') === `Bearer ${requiredAuth.credential}` && request.headers.get('new-api-user') === '42' && !request.headers.has('cookie')));
+      assert.ok(remoteRequests.filter(request => request.path === '/api/status').every(request => !request.headers.has('authorization') && !request.headers.has('cookie')));
+    }
+  } finally {
+    requiredAuth = null;
+    upstream.set('/api/user/checkin', previousCheckin);
+  }
+});
+
+test('re-import switches Cookie and Bearer credentials together and defaults to Cookie', async () => {
+  let accountId;
+  try {
+    for (const authType of ['cookie', 'bearer', undefined]) {
+      const type = authType || 'cookie';
+      requiredAuth = { type, credential: type === 'bearer' ? 'fixture-switched-access-token' : 'session=fixture-switched-cookie' };
+      const response = await callApi('/api/import/account', {
+        method: 'POST', headers: authHeaders,
+        body: JSON.stringify({ ...goodPayload, baseUrl: 'https://www.example.net', authType, credential: requiredAuth.credential })
+      });
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      assert.equal(response.body.result, accountId ? 'updated' : 'created');
+      if (accountId) assert.equal(response.body.account.id, accountId);
+      accountId = response.body.account.id;
+      const account = readStore().accounts.find(x => x.id === accountId);
+      assert.equal(account.authType, type);
+      assert.equal(decrypt(account.credential), requiredAuth.credential);
+      assert.equal((await runAccount(accountId, 'poll')).lastStatus, 'ok');
+    }
+  } finally { requiredAuth = null; }
+});
+
+test('failed Bearer verification preserves the existing credential and authentication mode', async () => {
+  const account = readStore().accounts.find(x => x.baseUrl === 'https://www.example.net');
+  const previous = { credential: account.credential, authType: account.authType };
+  requiredAuth = { type: 'bearer', credential: 'expected-token-not-provided' };
+  try {
+    const response = await callApi('/api/import/account', {
+      method: 'POST', headers: authHeaders,
+      body: JSON.stringify({ ...goodPayload, baseUrl: account.baseUrl, authType: 'bearer', credential: 'fixture-invalid-bearer-token' })
+    });
+    assert.equal(response.status, 400);
+    const saved = readStore().accounts.find(x => x.id === account.id);
+    assert.deepEqual({ credential: saved.credential, authType: saved.authType }, previous);
+    assert.ok(!JSON.stringify(response.body).includes('fixture-invalid-bearer-token'));
+    assert.ok(!JSON.stringify(readStore().importRecords).includes('fixture-invalid-bearer-token'));
+  } finally { requiredAuth = null; }
+});
+
+test('browser import rejects arbitrary authentication modes before contacting the site', async () => {
+  remoteRequests.length = 0;
+  const response = await callApi('/api/import/account', {
+    method: 'POST', headers: authHeaders,
+    body: JSON.stringify({ ...goodPayload, authType: 'header', headerName: 'x-custom-secret' })
+  });
+  assert.equal(response.status, 400);
+  assert.equal(remoteRequests.length, 0);
 });

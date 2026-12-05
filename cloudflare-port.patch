@@ -20,12 +20,12 @@
  .DS_Store
 --- a/README.md
 +++ b/README.md
-@@ -1,152 +1,182 @@
+@@ -1,152 +1,190 @@
 -# Checkin Hub
 +# Checkin Hub · Cloudflare 免费版适配
  
 -把散落在不同 AI/API 站点里的余额、签到和运行状态放到一个地方管理。
-+本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.0.0-cf.1`。
++本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.0.1-cf.1`。
  
 -支持自动签到、余额查看、站点导入和多站点统一管理。
 -对于 New API / One API 类站点可以直接识别；其他站点可以通过 Adapter 接入。
@@ -35,54 +35,64 @@
 +- 不包含此前独立实现的 APIHub 程序、页面、存储或管理 Token 方案。
  
 ----
-+## 免费方案与保留功能
++## 本次更新：1.0.1-cf.1 / 扩展 1.0.3
  
 -## 为什么做这个
-+使用 Cloudflare **Workers Free + SQLite Durable Objects + Static Assets + Cron Triggers**。配置文件会创建数据库绑定和定时任务，不需要购买 VPS、开通 Containers、KV、D1 或 R2。
++- 扩展支持网页保存的 `user.token`、`user.access_token` 与独立登录 access token；先验证账号接口，再将有效凭据导入。
++- 服务端验证、加密保存、余额查询与签到支持 Cookie / Bearer，并兼容历史 Cookie 账号。
++- 精确匹配 `anyrouter.top` 使用 `/api/user/sign_in`；其他 New API 站点保持 `/api/user/checkin`，不尝试第二次 POST 回退。
++- 需要同时更新云端程序和扩展。`/health` 的 `version` 应为 `1.0.1-cf.1`；本地扩展需在扩展管理页重新加载至 `1.0.3`。
++- access token 过期后需重新登录并导入；站点返回验证网页仍可能阻止云端查询或签到。
  
 -每天手动打开一堆中转站签到很烦，而且经常忘记哪个站还有余额、哪个站签到失败了。
-+保留原项目的站点面板、账号编辑、同站点多账号、标签轮询、余额查询、手动/每日签到、日志、浏览器扩展导入、模型与价格、降价提醒、原有统一网关和调用统计。保留原页面布局与配色，只修改 Cloudflare 相关提示。
++## 免费方案与保留功能
  
 -原项目（[chloemeadow0-code/api](https://github.com/chloemeadow0-code/api)）已经提供了基础的站点积分管理能力，我在它的基础上继续补了浏览器导入、站点适配和失败诊断，让它更适合长期挂着自己用。
-+平台限制：免费 Workers 不运行原项目的服务器 Chromium/VNC，因此服务器浏览器登录与服务器浏览器续期不可用。**本地浏览器扩展导入仍然保留**。普通 HTTP 续期是否成功取决于目标站点；Cloudflare IP 风控、交互验证码、登录态过期等不能保证自动解决。
++使用 Cloudflare **Workers Free + SQLite Durable Objects + Static Assets + Cron Triggers**。配置文件会创建数据库绑定和定时任务，不需要购买 VPS、开通 Containers、KV、D1 或 R2。
  
 -做完之后确实不再挨个开网站了。顺便开源。
-+免费是指在官方免费额度内使用，并非无限资源。仅使用 SQLite 型 Durable Objects；不要将 `new_sqlite_classes` 改成传统 KV 型 `new_classes`。
++保留原项目的站点面板、账号编辑、同站点多账号、标签轮询、余额查询、手动/每日签到、日志、浏览器扩展导入、模型与价格、降价提醒、原有统一网关和调用统计。保留原页面布局与配色，补充 Cloudflare 提示与 Cookie / Bearer 登录方式选择。
  
 -## 相比原版，我改了什么
-+官方依据：
++平台限制：免费 Workers 不运行原项目的服务器 Chromium/VNC，因此服务器浏览器登录与服务器浏览器续期不可用。**本地浏览器扩展导入仍然保留**。普通 HTTP 续期是否成功取决于目标站点；Cloudflare IP 风控、交互验证码、登录态过期等不能保证自动解决。
  
 -这个 fork 不是换个名字的搬运，主要改动都在"让更多站点能被管起来、出问题能看懂"这一层：
++免费是指在官方免费额度内使用，并非无限资源。仅使用 SQLite 型 Durable Objects；不要将 `new_sqlite_classes` 改成传统 KV 型 `new_classes`。
+ 
+-### 浏览器一键导入
++官方依据：
+ 
+-不再要求手工复制一堆站点 Cookie 和用户 ID。对于支持的站点，浏览器扩展可以直接从已登录的页面识别站点信息，一键导入自己的 Hub。导入前服务端会先真实验证凭据，验证不过不入库。
 +- Express 支持：https://developers.cloudflare.com/workers/tutorials/deploy-an-express-app/
 +- Durable Objects 免费计划与额度：https://developers.cloudflare.com/durable-objects/platform/pricing/
 +- Workers 限制：https://developers.cloudflare.com/workers/platform/limits/
  
--### 浏览器一键导入
+-### Adapter 站点适配体系
 +## 方法一：通过 GitHub 部署到 Cloudflare（推荐）
  
--不再要求手工复制一堆站点 Cookie 和用户 ID。对于支持的站点，浏览器扩展可以直接从已登录的页面识别站点信息，一键导入自己的 Hub。导入前服务端会先真实验证凭据，验证不过不入库。
+-原版更多是固定的站点逻辑。现在把不同站点拆成独立的 Adapter：每个适配器自己知道怎么判断登录、读余额、识别签到状态、用什么鉴权。新支持一个站点 = 新增一个 adapter 文件 + 一份测试，不再往核心 runner 里堆 if/else。
 +以下步骤根据本次实际部署和排障过程重新整理。使用 **Workers Free**，部署完整仓库；项目的配置文件是根目录的 `wrangler.jsonc`。
  
--### Adapter 站点适配体系
+-### 未知站点只读探测
 +### 第 1 步：连接 GitHub 仓库
  
--原版更多是固定的站点逻辑。现在把不同站点拆成独立的 Adapter：每个适配器自己知道怎么判断登录、读余额、识别签到状态、用什么鉴权。新支持一个站点 = 新增一个 adapter 文件 + 一份测试，不再往核心 runner 里堆 if/else。
+-对没有适配器的网站可以做安全的只读探测（只发 GET/HEAD/OPTIONS），帮助判断它是否可能支持余额 / 签到接口。**不会对未知接口自动 POST 签到**——写操作只发给已确认的适配器端点。
 +项目已在 GitHub 中时，直接连接现有仓库即可。当前仓库为 `RomelArt/checkin-hub-workers`；使用自己的副本时，选择自己的仓库。
  
--### 未知站点只读探测
+-### 更清楚的失败原因
 +- **新建 Worker：** Cloudflare Dashboard → **Workers & Pages** → **创建应用 / Create application** → **GitHub** → 选择仓库。
 +- **已有 Worker，网页还显示 Hello world：** Workers & Pages → 打开这个 Worker → **设置 / Settings** → **构建 / Builds** → 连接或检查 GitHub 仓库。
  
--对没有适配器的网站可以做安全的只读探测（只发 GET/HEAD/OPTIONS），帮助判断它是否可能支持余额 / 签到接口。**不会对未知接口自动 POST 签到**——写操作只发给已确认的适配器端点。
+-签到或轮询失败时，明确归类为登录过期、接口变更、限流、已签到、网络错误、站点不支持等，卡片和日志直接显示具体原因，不再只显示一个模糊的"失败"。
 +私人仓库需要在 GitHub 授权页面允许 Cloudflare 访问。仓库根目录应直接包含 `package.json`、`package-lock.json`、`wrangler.jsonc`、`public`、`src`、`cf`；若从 ZIP 开始，先解压，再上传文件夹里面的源码文件。
  
--### 更清楚的失败原因
+-### 自动签到标签
 +### 第 2 步：填写构建配置
  
--签到或轮询失败时，明确归类为登录过期、接口变更、限流、已签到、网络错误、站点不支持等，卡片和日志直接显示具体原因，不再只显示一个模糊的"失败"。
+-浏览器导入后，如果适配器确认站点支持签到，会自动给站点加上「自动签到」标签并加入轮询队列（可在后台关闭）。
 +进入 **设置 → 构建 → 构建配置**，按下表填写：
  
--### 自动签到标签
+-### 通知接口
 +| 配置项 | 正确内容 |
 +| --- | --- |
 +| Worker 名称 | `checkin-hub-workers`，与 `wrangler.jsonc` 的 `name` 一致 |
@@ -93,22 +103,14 @@
 +| **右侧：部署命令 / Deploy command** | **`npx wrangler deploy`** |
 +| Node.js | Node.js 24 LTS |
  
--浏览器导入后，如果适配器确认站点支持签到，会自动给站点加上「自动签到」标签并加入轮询队列（可在后台关闭）。
+-内置 webhook 通知（`NOTIFY_WEBHOOK_URL`）。只在连续签到失败、登录失效、适配器失效、余额明显变化时通知；正常签到成功不打扰。
 +**两个命令输入框不能都填 `npm run prepare:cf`。** 这个命令只准备适配器文件；如果执行两遍，日志也可能显示“成功”，但项目代码没有上传，网页仍会是 Hello world。真正上传和发布项目的是右侧的 `npx wrangler deploy`。
  
--### 通知接口
+-### 原来就有、继续保留的能力
 +Cloudflare 构建页里的命令是独立设置。修改 GitHub 中的 `wrangler.jsonc`，不会自动纠正页面里填错的部署命令。
  
--内置 webhook 通知（`NOTIFY_WEBHOOK_URL`）。只在连续签到失败、登录失效、适配器失效、余额明显变化时通知；正常签到成功不打扰。
-+### 第 3 步：保存配置并启动部署
- 
--### 原来就有、继续保留的能力
-+1. 填好两个命令后，点击 **保存 / Save**；如果按钮在下方，向下滚动找到它。
-+2. 刷新这一页，确认右侧“部署命令”仍是 **`npx wrangler deploy`**，说明设置已保存。
-+3. 新建应用时，使用 **保存并部署 / Save and Deploy** 开始首次部署。已有 Worker 修改命令后，按第 5 步重试最新构建。
- 
 -这些来自原项目，本 fork 全部保留并兼容：
-+成功部署会根据仓库配置创建 SQLite Durable Object 的 `HUB` 绑定和每 30 分钟运行一次的 Cron，一般不需要手动新建数据库或购买 VPS。
++### 第 3 步：保存配置并启动部署
  
 -- 多站点余额查看与轮询
 -- 手动 / 定时签到
@@ -117,27 +119,33 @@
 -- 调用统计
 -- OpenAI 兼容统一网关（`/v1`，多站点自动切换）
 -- 凭据加密存储
-+### 第 4 步：设置运行时 Secret
++1. 填好两个命令后，点击 **保存 / Save**；如果按钮在下方，向下滚动找到它。
++2. 刷新这一页，确认右侧“部署命令”仍是 **`npx wrangler deploy`**，说明设置已保存。
++3. 新建应用时，使用 **保存并部署 / Save and Deploy** 开始首次部署。已有 Worker 修改命令后，按第 5 步重试最新构建。
  
 -## 适合谁
-+进入这个 Worker → **设置 → 变量与机密 / Variables and Secrets**，添加下面两项，类型都选 **Secret / 机密**：
++成功部署会根据仓库配置创建 SQLite Durable Object 的 `HUB` 绑定和每 30 分钟运行一次的 Cron，一般不需要手动新建数据库或购买 VPS。
  
 -- 自己有多个 AI API / 中转站账号
 -- 不想每天挨个打开网站签到
 -- 想统一看余额和签到状态
 -- 愿意自己部署一个轻量服务
++### 第 4 步：设置运行时 Secret
+ 
+-## 快速开始
++进入这个 Worker → **设置 → 变量与机密 / Variables and Secrets**，添加下面两项，类型都选 **Secret / 机密**：
+ 
+-### 本地运行
 +| 名称 | 内容 |
 +| --- | --- |
 +| `ADMIN_PASSWORD` | 自己设定的管理密码，至少 **12 位**。网页登录时输入这个密码。 |
 +| `APP_SECRET` | 至少 **32 位**随机字符串，用于加密站点凭据和签署会话。用密码管理器生成并长期保管。 |
  
--## 快速开始
-+这是 Worker 的**运行时机密**，要添加到“变量与机密”，仅放在“构建变量 / Build variables”里不能供线上程序使用。按界面提示保存并部署这些设置。
- 
--### 本地运行
-+如果两项已经配置好，保留原值即可。尤其是 `APP_SECRET`，重新部署时沿用原值；更换后，原来保存的站点凭据将无法解密，需要重新填写。
- 
 -需要 Node.js 20+。
++这是 Worker 的**运行时机密**，要添加到“变量与机密”，仅放在“构建变量 / Build variables”里不能供线上程序使用。按界面提示保存并部署这些设置。
++
++如果两项已经配置好，保留原值即可。尤其是 `APP_SECRET`，重新部署时沿用原值；更换后，原来保存的站点凭据将无法解密，需要重新填写。
++
 +首次代码部署后、Secret 尚未设置完成时，登录等 API 返回 HTTP 503 并提示缺少配置是预期行为。首页可能仍然能打开，不能只凭首页判断 Secret 是否已设置正确。真实密码、Cookie、Token 和 `.dev.vars`、`.env`、`data` 不应上传到 GitHub。
 +
 +### 第 5 步：重试构建或部署更新
@@ -465,6 +473,75 @@
 +---
 +
 +**Product direction & final review: fox988r** · Built by two silicon workers: **GLM-5.3-Flash & GPT-5.6 Sol**
+--- a/adapters/context.js
++++ b/adapters/context.js
+@@ -1,5 +1,5 @@
+ import { decrypt, encrypt } from '../src/store.js';
+-import { safeUrl } from '../src/runner.js';
++import { newApiAuthType, safeUrl } from '../src/runner.js';
+ 
+ const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+ 
+@@ -11,7 +11,7 @@
+     baseUrl: account.baseUrl,
+     userId: account.userId || '',
+     credential: decrypt(account.credential || ''),
+-    authType: account.authType || 'cookie',
++    authType: ['newapi', 'auto'].includes(account.panelType) || ['new-api', 'one-api'].includes(account.adapterId) ? newApiAuthType(account) : account.authType || 'cookie',
+     headerName: account.headerName || '',
+     dryRun: Boolean(dryRun),
+     storageHints,
+--- a/adapters/new-api.js
++++ b/adapters/new-api.js
+@@ -1,7 +1,8 @@
+ // New API 原生适配器：由 runner.js 原有的 New API 执行逻辑迁移而来，
+-// 行为与迁移前保持一致（Cookie + New-Api-User 头、/api/user/self 余额、
++// 支持 Cookie / Bearer + New-Api-User 头、/api/user/self 余额、
+ // /api/user/checkin 签到、/api/status 汇率配置）。
+ import { call, classifyCheckin, findConfig, formatQuota, readRemainingQuota } from '../src/runner.js';
++import { newApiCheckinPath } from '../src/newApiProtocol.js';
+ 
+ function isPanelStatus(status) {
+   if (!status || status.status !== 200 || !status.data || typeof status.data !== 'object') return false;
+@@ -12,7 +13,7 @@
+ const adapter = {
+   id: 'new-api',
+   name: 'New API',
+-  auth: 'cookie',
++  auth: 'configurable',
+   // New API 与 One API 共用同一套账号接口，本适配器同时覆盖两者；
+   // one-api.js 是同协议的低分适配器，避免同分歧义。
+   family: ['new-api', 'one-api'],
+@@ -42,7 +43,7 @@
+ 
+   // 只读探测签到能力：绝不用 POST 触发签到。
+   async getCheckinStatus(ctx) {
+-    const probe = await ctx.fetchJson('/api/user/checkin', { auth: true }).catch(() => ({ status: 0 }));
++    const probe = await ctx.fetchJson(newApiCheckinPath(ctx.baseUrl), { auth: true, headers: { 'new-api-user': String(ctx.userId || '') } }).catch(() => ({ status: 0 }));
+     if (probe.status === 200 && probe.data && typeof probe.data === 'object') {
+       return { supported: true, checkedToday: null, evidence: 'checkin endpoint answered a read-only GET' };
+     }
+@@ -70,7 +71,7 @@
+   },
+ 
+   async checkin(ctx) {
+-    const data = await ctx.fetchJson('/api/user/checkin', { method: 'POST' });
++    const data = await ctx.fetchJson(newApiCheckinPath(ctx.baseUrl), { method: 'POST', headers: { 'new-api-user': String(ctx.userId || '') } });
+     return classifyCheckin(data.data ?? data);
+   },
+ 
+@@ -78,9 +79,9 @@
+   // 继续经由 runner 的 call()（safeUrl + SSRF 防护 + 401 判定）执行。
+   async run(_ctx, account, action) {
+     if (!account.userId) throw new Error('请填写用户 ID');
+-    if (!account.credential) throw new Error('请填写登录 Cookie');
++    if (!account.credential) throw new Error('请填写登录凭据（Cookie 或 Bearer Token）');
+     let checkin;
+-    if (action === 'checkin') checkin = classifyCheckin(await call(account, '/api/user/checkin', 'POST', 'newapi'));
++    if (action === 'checkin') checkin = classifyCheckin(await call(account, newApiCheckinPath(account.baseUrl), 'POST', 'newapi'));
+     let config = {};
+     try { config = await call(account, '/api/status', 'GET', 'public'); } catch {}
+     const data = await call(account, '/api/user/self', 'GET', 'newapi');
 --- a/adapters/registry.js
 +++ b/adapters/registry.js
 @@ -3,6 +3,8 @@
@@ -495,35 +572,46 @@
  
  把浏览器里**已经登录**的 New API / One API 站点一键扫描并导入自建积分台，免去手工复制 Cookie、用户 ID 和接口地址。
 +
-+当前扩展版本：**1.0.2**。修正把接口 401/403 直接等同于网页登录过期的提示；显示接口具体原因，区分用户 ID 问题与 HTML 网页响应，并修正 HTTP 200 业务失败时的候选 ID 重试。1.0.1 的扫描卡死修复和超时保护继续保留：单次请求约 4 秒、页面探测约 18 秒、页面通信约 20 秒；未识别站点的额外只读探测最多并发 3 个，结果逐条显示。
++当前扩展版本：**1.0.3**。新增网页登录 Bearer Token 识别和导入；先使用 Cookie，失败后只尝试已知登录存储字段，并验证 `/api/user/self`。AnyRouter 的只读签到探测使用 `/api/user/sign_in`。配套服务端需更新至 `1.0.1-cf.1`。修正把接口 401/403 直接等同于网页登录过期的提示；显示接口具体原因，区分用户 ID 问题与 HTML 网页响应，并修正 HTTP 200 业务失败时的候选 ID 重试。1.0.1 的扫描卡死修复和超时保护继续保留：单次请求约 4 秒、页面探测约 18 秒、页面通信约 20 秒；未识别站点的额外只读探测最多并发 3 个，结果逐条显示。
  
  ## 安装
  
-@@ -25,6 +27,24 @@
+@@ -23,12 +25,31 @@
+    - **扫描当前站点**：只探测当前活动标签页；
+    - **扫描所有已打开标签页**：去重后探测所有 http/https 标签页。
  4. 勾选要收编的站点（缺用户 ID 的可以当场补填），点击「加入积分台」。
- 5. 导入时扩展才会读取目标站点的 Cookie（含 httpOnly 的 `session`），并只发送给你自己的积分台。服务器会立即用该 Cookie 验证 `/api/user/self`，验证通过才保存。
- 
+-5. 导入时扩展才会读取目标站点的 Cookie（含 httpOnly 的 `session`），并只发送给你自己的积分台。服务器会立即用该 Cookie 验证 `/api/user/self`，验证通过才保存。
++5. 扩展按已验证的认证方式导入：Cookie 模式在点击导入时才读取 Cookie（含 httpOnly）；Bearer 模式使用扫描中验证通过的网页登录令牌。凭据只发送给配置的积分台，服务器再次验证 `/api/user/self`，通过才加密保存。
++
 +## 从旧版更新
 +
-+1. 如果加载的就是本项目本地 `browser-extension` 目录，更新目录文件后，在 `edge://extensions` 或 `chrome://extensions` 找到「站点积分台 · 收编助手」，点击该扩展卡片的「重新加载」按钮，核对版本为 **1.0.2**。
++1. 如果加载的就是本项目本地 `browser-extension` 目录，更新目录文件后，在 `edge://extensions` 或 `chrome://extensions` 找到「站点积分台 · 收编助手」，点击该扩展卡片的「重新加载」按钮，核对版本为 **1.0.3**。
 +2. 若加载的是自己另外解压的副本，先用新版扩展文件替换该目录，再重新加载；扩展不会自动从 GitHub 下载更新。
 +3. 刷新目标站点网页，确认已登录，再打开扩展点击「扫描当前站点」。等待扫描期间保持扩展小窗口打开。
 +4. 在浏览器正常响应的情况下，单站约 20 秒内应得到结果或明确错误；如果显示超时，按提示检查目标网页或网络，不需要一直等待。
 +
-+本次修复解决扩展扫描卡住，不代表新增了对所有网站的支持，也不代表解决了 AnyRouter 向云端请求返回验证网页的问题。导入验证和后续签到仍由积分台服务器执行。
++本次修复网页登录认证和 AnyRouter 签到路径，不保证支持所有站点，也不代表解决了 AnyRouter 向云端请求返回验证网页的问题。导入验证和后续签到仍由积分台服务器执行。
 +
 +## 网页已登录，但扩展提示接口未授权
 +
 +- 「已登录」表示账号接口确实返回了可识别的用户信息；1.0.2 不再单凭 401/403 断言浏览器已退出登录，而是显示 HTTP 状态和接口返回原因。
-+- 若显示「核对用户 ID」，以目标站点 `self` 请求中 `New-Api-User` 的数字为准，在结果中补填或更正，再勾选该账号并点击「加入积分台」。积分台验证登录态通过后才会保存，补填本身不代表认证成功。
++- 若显示「核对用户 ID」，以目标站点 `self` 请求中 `New-Api-User` 的数字为准，在结果中补填或更正，再勾选该账号并点击「加入积分台」。扩展先用更正的 ID 重新验证网页登录，然后由积分台再次验证，全部通过才保存。
 +- 若显示「接口未授权」，查看下方保留的具体原因；可以核对用户 ID 后手动勾选提交验证。不要仅凭这个状态反复退出登录或重置积分台导入 Token。
 +- 若显示「接口返回网页」，说明账号接口返回的是 HTML，本次无法确认登录状态。先在目标网站正常完成登录或访问验证；这与模型 API Key 无关。
 +- HTTP 200 携带 `success: false` 不会再被当作已认证用户；验证网页也不会再被当作确认支持签到的依据。
 +- 这些修复改善识别、诊断和录入，不保证能通过 AnyRouter 的站点防护。扫描在本地成功，也不等于 Cloudflare 上的导入验证与签到一定成功。
-+
+ 
  ## 隐私边界
  
  - 不读取浏览历史，不扫描未打开的站点；只探测你主动点按钮时的当前标签页和已打开标签页。
+-- API 探测（`/api/status`、`/api/user/self`、`/api/user/checkin`）在目标站点页面上下文内同源发起，Cookie 不进入扩展代码。
+-- Cookie 只在点击「加入积分台」时读取，且只发给你在设置里填写的积分台地址（Bearer Token 鉴权）。
++- API 探测在目标站点页面上下文内同源发起，扫描期间 Cookie 不进入扩展代码。只有常见登录字段中的 access token 会被尝试；模型 API Key 和 refresh token 不作为候选。
++- Cookie 只在点击「加入积分台」时读取。网页登录令牌仅暂存于当前扩展窗口的内存，不写入扩展存储或界面；关闭窗口后需重新扫描。Cookie/网页登录令牌只发给配置的积分台；积分台自己的导入 Token 是另一项凭据。
+ - 凭据不会打印到 console，不会放入 URL，不接任何第三方服务或统计。
+-- 扫描探测绝不发送 POST 到 `/api/user/checkin`，不会误触发签到。
++- 扫描探测只有 GET，不向 `/api/user/checkin` 或 `/api/user/sign_in` 发送 POST；签到由积分台在导入后执行。
++- 网页登录令牌失效时需要重新登录并导入；此版本不自动续期 New API 的登录令牌。
 --- a/browser-extension/detector.js
 +++ b/browser-extension/detector.js
 @@ -75,6 +75,7 @@
@@ -594,7 +682,7 @@
    "manifest_version": 3,
    "name": "站点积分台 · 收编助手",
 -  "version": "1.0.0",
-+  "version": "1.0.2",
++  "version": "1.0.3",
    "description": "把浏览器里已登录的 New API / One API 站点一键扫描并导入自建积分台。只在你主动点击时扫描当前打开的标签页，不读取浏览历史。",
    "permissions": ["tabs", "cookies", "scripting", "storage"],
    "host_permissions": ["http://*/*", "https://*/*"],
@@ -615,11 +703,15 @@
  async function loadSettings() {
    const stored = await callApi(chrome.storage.local.get.bind(chrome.storage.local), ['hubUrl', 'importToken']);
    $('#hubUrl').value = stored.hubUrl || '';
-@@ -30,9 +38,14 @@
+@@ -28,11 +36,16 @@
+   return { hubUrl, importToken };
+ }
  
- // ---- 页面内探测：在目标站点上下文执行，同源 fetch 自动携带 Cookie（含 httpOnly），
- // Cookie 内容不会进入本扩展代码，也绝不打印到 console。 ----
+-// ---- 页面内探测：在目标站点上下文执行，同源 fetch 自动携带 Cookie（含 httpOnly），
+-// Cookie 内容不会进入本扩展代码，也绝不打印到 console。 ----
 -function probeInPage(hubOrigin) {
++// 同源只读探测：先使用 Cookie，再尝试页面保存的登录 access token。
++// 仅验证通过的令牌返回扩展内存；不写入扩展存储、DOM 或日志。
 +function probeInPage(hubOrigin, limits = {}) {
    const NUMERIC = /^\d{1,20}$/;
    if (location.origin === hubOrigin) return { isHub: true, origin: location.origin };
@@ -631,9 +723,32 @@
    const storageEntries = () => {
      const collect = store => {
        const entries = [];
-@@ -69,15 +82,43 @@
+@@ -68,16 +81,66 @@
+     scan(entries?.sessionStorage);
      return found.slice(0, 5);
    };
++  const tokensFromStorage = entries => {
++    const found = [];
++    const push = value => {
++      if (typeof value !== 'string') return;
++      const token = value.trim().replace(/^Bearer\s+/i, '');
++      // 排除模型 API Key；不扫描任意字符串或 refresh token。
++      if (token.length >= 8 && token.length <= 8192 && !/[\s\x00-\x1f\x7f]/.test(token) && !/^sk-/i.test(token) && !found.includes(token)) found.push(token);
++    };
++    for (const [key, value] of [...(entries.localStorage || []), ...(entries.sessionStorage || [])]) {
++      if (typeof value !== 'string') continue;
++      if (/^(?:access[_-]?token|auth[_-]?token|authorization|token)$/i.test(key)) {
++        try { push(JSON.parse(value)); } catch { push(value); }
++      }
++      if (/^(?:user|userInfo|user_info|account|auth)$/i.test(key)) {
++        try {
++          const user = JSON.parse(value);
++          for (const field of ['access_token', 'accessToken', 'token', 'authorization']) push(user?.[field]);
++        } catch {}
++      }
++    }
++    return found.slice(0, 3);
++  };
    const getJSON = async (path, headers = {}) => {
 +    const remaining = deadline - Date.now();
 +    if (remaining <= 0) {
@@ -649,7 +764,7 @@
 -      try { data = JSON.parse(text); } catch {}
 -      return { status: response.status, data };
 +      const request = (async () => {
-+        const response = await fetch(path, { method: 'GET', headers: { accept: 'application/json, text/plain, */*', ...headers }, credentials: 'include', cache: 'no-store', signal: controller.signal });
++        const response = await fetch(path, { method: 'GET', headers: { accept: 'application/json, text/plain, */*', ...headers }, credentials: 'include', redirect: 'error', cache: 'no-store', signal: controller.signal });
 +        const text = await response.text();
 +        try { return { status: response.status, data: JSON.parse(text) }; }
 +        catch {
@@ -682,7 +797,7 @@
    };
    const discoverInPage = async getJSON => {
      const paths = ['/api/user', '/api/user/self', '/api/me', '/api/profile', '/api/account', '/api/points', '/api/balance', '/api/user/points', '/api/user/balance', '/api/checkin/status', '/api/signin/status', '/api/checkin', '/api/user/checkin'];
-@@ -95,15 +136,20 @@
+@@ -95,35 +158,58 @@
      };
      const matches = (keys, hints) => hints.some(hint => keys.has(hint));
      const out = { possibleUserEndpoints: [], possibleBalanceEndpoints: [], possibleCheckinEndpoints: [], notes: ['仅只读 GET 探测，未执行任何写请求'] };
@@ -712,28 +827,49 @@
      return out;
    };
    return (async () => {
-@@ -111,19 +157,25 @@
-     const candidates = candidatesFromStorage(storageEntries());
-     const userId = candidates[0] || '';
-     let self = await getJSON('/api/user/self', userId ? { 'new-api-user': userId } : {});
+     const status = await getJSON('/api/status');
+-    const candidates = candidatesFromStorage(storageEntries());
+-    const userId = candidates[0] || '';
+-    let self = await getJSON('/api/user/self', userId ? { 'new-api-user': userId } : {});
 -    if (self.status === 200 && NUMERIC.test(String(self.data?.data?.id ?? ''))) {
+-      candidates.unshift(String(self.data.data.id));
+-    } else if (self.status !== 200 && candidates.length > 1) {
+-      for (const candidate of candidates.slice(1)) {
+-        const retry = await getJSON('/api/user/self', { 'new-api-user': candidate });
+-        if (retry.status === 200) { self = retry; candidates.unshift(candidate); break; }
+-      }
+-    }
+-    const checkin = await getJSON('/api/user/checkin');
++    const entries = storageEntries();
++    const candidates = candidatesFromStorage(entries);
++    if (NUMERIC.test(String(limits.userId || ''))) candidates.unshift(String(limits.userId));
++    const tokens = tokensFromStorage(entries);
++    let self;
++    let authType = 'cookie';
++    let authCredential = '';
++    let authHeaders = {};
 +    const hasUser = result => result.status === 200 && result.data?.success !== false && result.data?.ok !== false
 +      && result.data?.data && typeof result.data.data === 'object'
 +      && ['id', 'quota', 'username'].some(key => result.data.data[key] !== undefined);
-+    if (hasUser(self) && NUMERIC.test(String(self.data.data.id ?? ''))) {
-       candidates.unshift(String(self.data.data.id));
--    } else if (self.status !== 200 && candidates.length > 1) {
-+    } else if (!hasUser(self) && self.responseType !== 'html' && candidates.length > 1) {
-       for (const candidate of candidates.slice(1)) {
++    probeAuth: for (const candidate of candidates.length ? [...candidates] : ['']) {
++      for (const token of ['', ...tokens]) {
 +        if (Date.now() >= deadline) break;
-         const retry = await getJSON('/api/user/self', { 'new-api-user': candidate });
--        if (retry.status === 200) { self = retry; candidates.unshift(candidate); break; }
-+        self = retry;
-+        if (hasUser(retry)) { candidates.unshift(candidate); break; }
-+        if (retry.responseType === 'html') break;
-       }
-     }
-     const checkin = await getJSON('/api/user/checkin');
++        const headers = { ...(candidate ? { 'new-api-user': candidate } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) };
++        self = await getJSON('/api/user/self', headers);
++        if (hasUser(self)) {
++          const verifiedId = NUMERIC.test(String(self.data.data.id ?? '')) ? String(self.data.data.id) : candidate;
++          if (verifiedId) candidates.unshift(verifiedId);
++          authType = token ? 'bearer' : 'cookie';
++          authCredential = token;
++          authHeaders = { ...headers, ...(verifiedId ? { 'new-api-user': verifiedId } : {}) };
++          break probeAuth;
++        }
++        if (self.responseType === 'html') break probeAuth;
++      }
++    }
++    self ||= { status: 0, data: null, error: '整站扫描达到时间上限' };
++    const checkinPath = /^https?:\/\/anyrouter\.top(?::\d+)?$/i.test(location.origin) ? '/api/user/sign_in' : '/api/user/checkin';
++    const checkin = await getJSON(checkinPath, authHeaders);
      // 未识别面板时做通用发现：只读 GET，绝不 POST/PUT/PATCH。
      const looksPanel = status.status === 200 && status.data?.data && typeof status.data.data === 'object'
        && ['system_name', 'version', 'start_time', 'quota_per_unit'].some(key => key in status.data.data);
@@ -742,8 +878,12 @@
      let discovery = null;
      if (!looksPanel && !looksUser) {
        discovery = await discoverInPage(getJSON);
-@@ -134,23 +186,29 @@
-       status, self, checkin,
+@@ -131,26 +217,32 @@
+     return {
+       origin: location.origin,
+       title: String(document.title || '').slice(0, 80),
+-      status, self, checkin,
++      status, self, checkin, authType, authCredential,
        userId: candidates[0] || '',
        candidates,
 -      discovery
@@ -756,7 +896,7 @@
  
 -async function probeTab(tab) {
 -  const settings = await currentSettings();
-+async function probeTab(tab, hubUrl) {
++async function probeTab(tab, hubUrl, userId = '') {
    try {
 -    const [injection] = await callApi(chrome.scripting.executeScript.bind(chrome.scripting), {
 +    const [injection] = await withTimeout(callApi(chrome.scripting.executeScript.bind(chrome.scripting), {
@@ -764,13 +904,13 @@
        func: probeInPage,
 -      args: [settings.hubUrl ? new URL(settings.hubUrl).origin : '']
 -    });
-+      args: [hubUrl ? new URL(hubUrl).origin : '']
++      args: [hubUrl ? new URL(hubUrl).origin : '', { userId }]
 +    }), 20000, '扫描超时（20 秒）：页面通信未结束，请先刷新目标网页并确认已登录后重试');
      const probe = injection?.result ?? injection;
      if (!probe) return { origin: tab.origin, error: '无法读取页面（可能被浏览器限制）', status: 'error' };
      if (probe.isHub) return null;
 -    return { ...detectSite(probe), candidates: probe.candidates || [] };
-+    const site = { ...detectSite(probe), candidates: probe.candidates || [] };
++    const site = { ...detectSite(probe), tabId: tab.tabId ?? tab.id, candidates: probe.candidates || [], authType: probe.authType === 'bearer' ? 'bearer' : 'cookie', authCredential: probe.authType === 'bearer' ? probe.authCredential || '' : '' };
 +    if (site.status === 'unsupported' && (probe.timedOut || probe.errors?.length)) {
 +      site.status = 'error';
 +      site.error = probe.timedOut ? '扫描超时：站点接口未及时响应，请刷新网页后重试' : probe.errors[0];
@@ -779,7 +919,7 @@
    } catch (error) {
      return { origin: tab.origin, panelType: 'unsupported', status: 'error', error: `页面探测失败：${error.message}`, loggedIn: false, importable: false, userId: '', balance: null, checkinSupported: null, name: tab.origin };
    }
-@@ -160,14 +218,19 @@
+@@ -160,14 +252,19 @@
    const results = [];
    let active = 0;
    const queue = [...targets];
@@ -802,7 +942,7 @@
      }
    }));
    return results;
-@@ -179,8 +242,9 @@
+@@ -179,8 +276,9 @@
  
  function badge(site) {
    if (site.status === 'ok') return '<span class="badge ok">✅ 已登录</span>';
@@ -814,7 +954,7 @@
    if (site.status === 'unknown-site') return '<span class="badge warn">⚠️ Unknown Site</span>';
    if (site.status === 'error') return '<span class="badge bad">⚠️ 探测失败</span>';
    return '<span class="badge mute">— 非支持站点</span>';
-@@ -191,14 +255,14 @@
+@@ -191,14 +289,14 @@
    $('#results').innerHTML = items.map((site, index) => `
      <div class="site" data-origin="${site.origin}">
        <div class="head">
@@ -832,7 +972,7 @@
      </div>`).join('') || '<p class="hint">还没有扫描结果。</p>';
    document.querySelectorAll('.uid-input').forEach(input => {
      input.oninput = () => {
-@@ -209,17 +273,25 @@
+@@ -209,17 +307,25 @@
        refreshImportButton();
      };
    });
@@ -861,7 +1001,58 @@
    if (!settingsReady) $('#importStatus').textContent = '请先在「积分台连接设置」里填写地址与导入 Token。';
  }
  
-@@ -269,17 +341,25 @@
+@@ -228,12 +334,17 @@
+ }
+ 
+ async function hubFetch(path, options = {}) {
+-  const response = await fetch(`${settings.hubUrl}${path}`, {
+-    ...options,
+-    headers: { 'content-type': 'application/json', authorization: `Bearer ${settings.importToken}`, ...(options.headers || {}) }
+-  });
+-  const data = await response.json().catch(() => ({}));
+-  return { status: response.status, data };
++  const controller = new AbortController();
++  try {
++    return await withTimeout((async () => {
++      const response = await fetch(`${settings.hubUrl}${path}`, {
++        ...options, redirect: 'error', signal: controller.signal,
++        headers: { 'content-type': 'application/json', authorization: `Bearer ${settings.importToken}`, ...(options.headers || {}) }
++      });
++      const data = await response.json().catch(() => ({}));
++      return { status: response.status, data };
++    })(), 30000, '积分台请求超时，请查看导入记录后重试');
++  } finally { controller.abort(); }
+ }
+ 
+ async function importSelected() {
+@@ -249,12 +360,22 @@
+         $('#importStatus').textContent = `已跳过 ${origin}`;
+         continue;
+       }
+-      const cookies = await callApi(chrome.cookies.getAll.bind(chrome.cookies), { url: origin });
+-      const credential = (cookies || []).map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
+-      if (!credential) throw new Error('未读取到该站点的 Cookie（可能已被站点清除）');
++      if (['missing-user-id', 'unauthenticated'].includes(site.status)) {
++        const verified = await probeTab(site, settings.hubUrl, site.userId);
++        if (verified?.origin !== origin) throw new Error('目标标签页已切换站点，请重新扫描');
++        if (!verified?.loggedIn) throw new Error(verified?.error || '更正用户 ID 后仍无法验证登录，请刷新目标网页再扫描');
++        Object.assign(site, verified);
++      }
++      const authType = site.authType === 'bearer' ? 'bearer' : 'cookie';
++      let credential = site.authCredential || '';
++      if (authType === 'cookie') {
++        const cookies = await withTimeout(callApi(chrome.cookies.getAll.bind(chrome.cookies), { url: origin }), 5000, '读取登录 Cookie 超时，请重新扫描');
++        credential = (cookies || []).map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
++      }
++      if (!credential) throw new Error('未读取到可用的登录凭据，请刷新目标网页并重新扫描');
+       const response = await hubFetch('/api/import/account', {
+         method: 'POST',
+-        body: JSON.stringify({ name: site.name, baseUrl: origin, panelType: site.panelType, userId: site.userId, credential, detectedBalance: site.balance, checkinSupported: site.checkinSupported })
++        body: JSON.stringify({ name: site.name, baseUrl: origin, panelType: site.panelType, userId: site.userId, authType, credential, detectedBalance: site.balance, checkinSupported: site.checkinSupported })
+       });
+       if (response.status !== 200) throw new Error(response.data.error || `导入失败 HTTP ${response.status}`);
+       const label = response.data.result === 'created' ? '已加入' : '已更新登录态';
+@@ -269,17 +390,25 @@
    renderResults();
  }
  
@@ -889,7 +1080,7 @@
    }
    const { targets } = dedupeOrigins(tabs, settings.hubUrl);
    if (!targets.length) { $('#scanStatus').textContent = '没有可扫描的 http/https 标签页。'; renderResults(); return; }
-@@ -287,8 +367,16 @@
+@@ -287,8 +416,16 @@
    const sites = await scan(targets);
    for (const site of sites) scanResults.set(site.origin, site);
    const okCount = sites.filter(site => site.status === 'ok').length;
@@ -910,7 +1101,7 @@
  $('#saveSettings').onclick = async () => {
 --- /dev/null
 +++ b/cf-tests/runtime.mjs
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,162 @@
 +import assert from 'node:assert/strict';
 +import fs from 'node:fs/promises';
 +import path from 'node:path';
@@ -922,6 +1113,7 @@
 +const secret = 'local-test-encryption-key-32-characters-minimum';
 +let checks = 0;
 +let remoteCheckins = 0;
++let importAuthType = 'cookie';
 +const remoteRequests = [];
 +function check(value, message) { assert.ok(value, message); checks++; console.log(`PASS ${message}`); }
 +const mfOptions = convertV4MiniflareOptions({
@@ -940,13 +1132,15 @@
 +      const ipv6 = ['AAAA', '28'].includes(url.searchParams.get('type'));
 +      return Response.json({ Status: 0, Question: [{ name: 'example.com', type: ipv6 ? 28 : 1 }], Answer: ipv6 ? [] : [{ name: 'example.com', type: 1, TTL: 300, data: '93.184.216.34' }] });
 +    }
-+    if (!['example.com', 'import.example.com'].includes(url.hostname)) return Response.json({ error: `Unexpected outbound destination: ${url.hostname}${url.pathname}` }, { status: 502 });
-+    if (!request.headers.get('cookie')) return Response.json({ message: 'unauthorized' }, { status: 401 });
++    if (!['example.com', 'import.example.com', 'anyrouter.top'].includes(url.hostname)) return Response.json({ error: `Unexpected outbound destination: ${url.hostname}${url.pathname}` }, { status: 502 });
++    if (url.pathname === '/api/status') return Response.json({ success: true, data: { system_name: 'New API fixture', quota_per_unit: 500000 } });
++    const bearerExpected = url.hostname === 'anyrouter.top' || (url.hostname === 'import.example.com' && importAuthType === 'bearer');
++    if (bearerExpected ? request.headers.get('authorization') !== 'Bearer fixture-workers-access-token' || request.headers.has('cookie') : !request.headers.get('cookie') || request.headers.has('authorization')) return Response.json({ message: 'unauthorized' }, { status: 401 });
++    if (url.pathname.startsWith('/api/user/') && request.headers.get('new-api-user') !== '123') return Response.json({ message: 'missing user id' }, { status: 401 });
 +    if (url.pathname === '/balance') return Response.json({ balance: 12.5 });
 +    if (url.pathname === '/checkin' && request.method === 'POST') { remoteCheckins++; return Response.json({ success: true, message: '签到成功' }); }
-+    if (url.pathname === '/api/status') return Response.json({ success: true, data: { system_name: 'New API fixture', quota_per_unit: 500000 } });
 +    if (url.pathname === '/api/user/self') return Response.json({ success: true, data: { id: 123, quota: 2500000 } });
-+    if (url.pathname === '/api/user/checkin') {
++    if (url.pathname === (url.hostname === 'anyrouter.top' ? '/api/user/sign_in' : '/api/user/checkin')) {
 +      if (request.method === 'POST') remoteCheckins++;
 +      return Response.json({ success: true, message: request.method === 'POST' ? '签到成功' : 'checkin supported', data: {} });
 +    }
@@ -1041,6 +1235,24 @@
 +  const imported = await importResponse.json();
 +  check(importResponse.ok && imported.result === 'created', `original extension import verifies and saves New API credentials (${imported.error || imported.result})`);
 +  check(remoteCheckins === beforeImport, 'extension import probes capability without triggering a check-in');
++  importAuthType = 'bearer';
++  const bearerResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: '扩展 Bearer 夹具', baseUrl: 'https://import.example.com', panelType: 'newapi', adapterId: 'new-api', userId: '123', authType: 'bearer', credential: 'fixture-workers-access-token' }) });
++  const bearerImported = await bearerResponse.json();
++  check(bearerResponse.ok && bearerImported.result === 'updated' && bearerImported.account.id === imported.account.id, 'Bearer import replaces Cookie authentication on the existing account');
++  check(remoteCheckins === beforeImport, 'Bearer import remains read-only');
++  const bearerSaved = await raw.exec('SELECT value FROM hub_state WHERE id = 1');
++  const bearerAccount = JSON.parse(bearerSaved[0].value).accounts.find(account => account.id === imported.account.id);
++  check(bearerAccount.authType === 'bearer' && bearerAccount.authTypeVerified && !bearerSaved[0].value.includes('fixture-workers-access-token'), 'Bearer mode and encrypted credential are persisted together');
++  await mf.unsafeEvictDurableObject('checkin-hub-workers-test', 'CheckinHub', { name: 'main' });
++  check((await json(`/api/accounts/${imported.account.id}/poll`, 'POST')).lastStatus === 'ok', 'persisted Bearer account sends Authorization and New-Api-User after eviction');
++  check((await json(`/api/accounts/${imported.account.id}/checkin`, 'POST')).lastCheckinStatus === 'ok' && remoteCheckins === beforeImport + 1, 'Bearer check-in sends one authenticated POST');
++  const beforeAnyrouter = remoteCheckins;
++  const anyrouterResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'AnyRouter 协议夹具', baseUrl: 'https://anyrouter.top', panelType: 'newapi', userId: '123', authType: 'bearer', credential: 'fixture-workers-access-token' }) });
++  const anyrouterImported = await anyrouterResponse.json();
++  check(anyrouterResponse.ok && anyrouterImported.verification.checkinSupported === true && remoteCheckins === beforeAnyrouter, 'AnyRouter import verifies Bearer and probes sign_in without a write');
++  check((await json(`/api/accounts/${anyrouterImported.account.id}/checkin`, 'POST')).lastCheckinStatus === 'ok' && remoteCheckins === beforeAnyrouter + 1, 'AnyRouter account executes one sign_in POST');
++  check(remoteRequests.filter(request => request.host === 'anyrouter.top' && request.method === 'POST').every(request => request.path === '/api/user/sign_in'), 'AnyRouter never posts to the standard checkin route');
++  await json(`/api/accounts/${anyrouterImported.account.id}`, 'DELETE');
 +  await json('/api/import/token', 'DELETE');
 +  const revoked = await mf.dispatchFetch('https://hub.example/api/import/check?baseUrl=https://import.example.com', { headers: { authorization: `Bearer ${rotated.token}` } });
 +  check(revoked.status === 401, 'revoked import token can no longer access import APIs');
@@ -1301,7 +1513,7 @@
 -  "name": "site-points-hub",
 -  "version": "1.0.0",
 +  "name": "checkin-hub-workers",
-+  "version": "1.0.0-cf.1",
++  "version": "1.0.1-cf.1",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -1309,7 +1521,7 @@
 -      "name": "site-points-hub",
 -      "version": "1.0.0",
 +      "name": "checkin-hub-workers",
-+      "version": "1.0.0-cf.1",
++      "version": "1.0.1-cf.1",
        "dependencies": {
          "express": "^5.1.0"
        },
@@ -3474,7 +3686,7 @@
 -  "name": "checkin-hub",
 -  "version": "1.0.0",
 +  "name": "checkin-hub-workers",
-+  "version": "1.0.0-cf.1",
++  "version": "1.0.1-cf.1",
    "private": true,
    "type": "module",
    "repository": {
@@ -3507,6 +3719,40 @@
 +    "wrangler": "^4.171.0"
    }
  }
+--- a/public/app.js
++++ b/public/app.js
+@@ -278,13 +278,19 @@
+ $('#cancel').onclick = () => $('#editor').close();
+ function toggleFields() { const custom = $('#panelType').value === 'generic'; $('#simpleFields').classList.toggle('hidden', custom); $('#advancedFields').classList.toggle('hidden', !custom); }
+ $('#panelType').onchange = toggleFields;
++function accountFormValues(values) {
++  const result = { ...values };
++  if (result.panelType === 'generic') result.credential = result.genericCredential;
++  else result.authType = result.newapiAuthType === 'bearer' ? 'bearer' : 'cookie';
++  delete result.genericCredential;
++  delete result.newapiAuthType;
++  return result;
++}
+ $('#accountForm').onsubmit = async event => {
+   event.preventDefault();
+   const button = $('#accountSaveButton');
+   $('#accountSaveError').textContent = '';
+-  const values = Object.fromEntries(new FormData(event.target));
+-  if (values.panelType === 'generic') values.credential = values.genericCredential;
+-  delete values.genericCredential;
++  const values = accountFormValues(Object.fromEntries(new FormData(event.target)));
+   button.disabled = true; button.textContent = '正在保存…';
+   try {
+     await api('/api/accounts', { method: 'POST', body: JSON.stringify(values) });
+@@ -293,7 +299,7 @@
+   finally { button.disabled = false; button.textContent = '保存'; }
+ };
+ 
+-window.edit = id => { const account = accounts.find(x => x.id === id), form = $('#accountForm'); form.reset(); $('#accountSaveError').textContent = ''; Object.entries(account).forEach(([key, value]) => { if (form.elements[key]) form.elements[key].value = value ?? ''; }); toggleFields(); $('#editor').showModal(); };
++window.edit = id => { const account = accounts.find(x => x.id === id), form = $('#accountForm'); form.reset(); $('#accountSaveError').textContent = ''; Object.entries(account).forEach(([key, value]) => { if (form.elements[key]) form.elements[key].value = value ?? ''; }); form.elements.newapiAuthType.value = account.authType === 'bearer' ? 'bearer' : 'cookie'; toggleFields(); $('#editor').showModal(); };
+ window.run = async (id, action) => { try { await api(`/api/accounts/${id}/${action}`, { method: 'POST' }); } catch (error) { alert(error.message); } load(); };
+ window.openServerBrowser = async id => {
+   const browserWindow = window.open('about:blank', 'sitePointsServerBrowser');
 --- a/public/index.html
 +++ b/public/index.html
 @@ -9,13 +9,13 @@
@@ -3525,7 +3771,15 @@
      <section class="filter-panel"><strong>标签筛选</strong><div id="filterTags" class="poll-tags"></div><span class="hint">筛选后直接拖动卡片，调整站点及轮询顺序。</span></section>
      <section class="filter-panel import-panel"><strong>浏览器导入</strong><span id="importTokenStatus" class="hint">加载中…</span><button id="genImportToken">生成导入 Token</button><button id="revokeImportToken" class="ghost hidden">吊销</button><label class="import-setting"><input type="checkbox" id="autoCheckinOnImport" checked> 浏览器导入后自动加入签到队列</label><span class="hint">在浏览器扩展中填入积分台地址与导入 Token，即可把已登录的 New API / One API 站点一键收编。</span><div id="importTokenValue" class="import-token-value hidden"></div><div id="importRecords" class="poll-tags"></div></section>
      <div class="actions"><button id="pollAll">刷新筛选站点</button><button id="checkinAll" class="secondary">签到筛选站点</button><span id="batchProgress" class="batch-progress"></span><button id="add" class="ghost">＋ 添加站点</button></div>
-@@ -61,8 +61,8 @@
+@@ -54,15 +54,15 @@
+     <label>站点地址<input name="baseUrl" type="url" required placeholder="https://api.example.com"></label>
+     <label>公开邀请链接<input name="inviteUrl" type="url" placeholder="https://example.com/register?aff=...；留空则不公开"></label>
+     <p class="hint">公开页只显示上面的“显示名称”，不会暴露站点地址、余额、凭据、Key 或模型信息。</p>
+-    <div id="simpleFields"><div class="grid"><label>用户 ID<input name="userId" placeholder="个人中心显示的数字 ID"></label><label>登录 Cookie<input name="credential" class="credential" type="password" placeholder="留空则保留原 Cookie"></label></div><p class="hint">自动使用 Cookie + New-Api-User 请求头，并读取站点货币设置。</p></div>
++    <div id="simpleFields"><div class="grid"><label>用户 ID<input name="userId" placeholder="个人中心显示的数字 ID"></label><label>认证方式<select name="newapiAuthType"><option value="cookie">Cookie</option><option value="bearer">Bearer Token</option></select></label></div><label>登录凭据<input name="credential" class="credential" type="password" placeholder="填写 Cookie 或所选认证方式的登录 Token；留空则保留"></label><p class="hint">使用所选认证方式和用户 ID 查询余额、签到。Bearer Token 来自网站登录状态；切换认证方式时请填写对应的新凭据。</p></div>
+     <div id="advancedFields" class="hidden">
+       <div class="grid"><label>余额接口<input name="balancePath" placeholder="/api/user"></label><label>余额字段<input name="balanceField" value="balance" placeholder="data.points"></label></div>
+       <div class="grid"><label>余额除数<input name="balanceDivisor" value="1" inputmode="decimal"></label><label>签到接口<input name="checkinPath" placeholder="/api/checkin"></label></div>
        <div class="grid"><label>请求方式<select name="checkinMethod"><option>POST</option><option>GET</option></select></label><label>认证方式<select name="authType"><option value="bearer">Bearer Token</option><option value="cookie">Cookie</option><option value="header">自定义请求头</option></select></label></div>
        <div class="grid"><label>自定义头名称<input name="headerName" placeholder="x-api-key"></label><label>凭据<input name="genericCredential" class="credential" type="password" placeholder="留空则保留原凭据"></label></div>
        <div class="grid"><label>刷新接口<input name="refreshPath" placeholder="/api/user/auth/refresh"></label><label>刷新 Cookie<input name="refreshCookie" class="credential" type="password" placeholder="new_api_refresh=…，留空则保留"></label></div>
@@ -3580,6 +3834,92 @@
    const target = await cdpTarget(new URL('/', baseUrl).href);
    const client = await connectCdp(target.webSocketDebuggerUrl);
    try {
+--- a/src/browserImport.js
++++ b/src/browserImport.js
+@@ -1,8 +1,9 @@
+ import crypto from 'node:crypto';
+-import { decrypt, encrypt, mutateStore, readStore } from './store.js';
+-import { call, formatQuota, readRemainingQuota, safeUrl } from './runner.js';
++import { encrypt, mutateStore, readStore } from './store.js';
++import { call, formatQuota, newApiAuthHeaders, readRemainingQuota, safeUrl } from './runner.js';
+ import { getRegistry } from '../adapters/registry.js';
+ import { createAdapterContext } from '../adapters/context.js';
++import { newApiCheckinPath } from './newApiProtocol.js';
+ 
+ const AUTO_CHECKIN_TAG = '自动签到';
+ 
+@@ -57,10 +58,10 @@
+ // “路由不存在”和“方法不允许”，所以返回 true（确认支持）/ null（未确认）。
+ async function probeCheckinEndpoint(account) {
+   try {
+-    const url = await safeUrl(account.baseUrl, '/api/user/checkin');
++    const url = await safeUrl(account.baseUrl, newApiCheckinPath(account.baseUrl));
+     const response = await fetch(url, {
+       method: 'GET',
+-      headers: { accept: 'application/json, text/plain, */*', cookie: decrypt(account.credential), 'new-api-user': String(account.userId || ''), referer: `${account.baseUrl}/` },
++      headers: { accept: 'application/json, text/plain, */*', ...newApiAuthHeaders(account), referer: `${account.baseUrl}/` },
+       redirect: 'manual', signal: AbortSignal.timeout(15000)
+     });
+     await response.text().catch(() => '');
+@@ -97,12 +98,17 @@
+   const baseUrl = String(body.baseUrl || '').trim().replace(/\/+$/, '');
+   const requestedAdapter = String(body.adapterId || '').trim();
+   const knownAdapter = requestedAdapter && getRegistry().get(requestedAdapter) ? requestedAdapter : '';
++  const authType = body.authType === 'bearer' ? 'bearer' : 'cookie';
++  const credential = String(body.credential || '').trim();
+   return {
+     baseUrl,
+     panelType: body.panelType === 'generic' ? 'generic' : 'newapi',
+     adapterId: knownAdapter,
+     userId: String(body.userId || '').replace(/\D/g, '').slice(0, 20),
+-    credential: String(body.credential || '').replace(/^Cookie:\s*/i, '').trim().slice(0, 8192),
++    authType,
++    credential: (authType === 'bearer'
++      ? credential.replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '')
++      : credential.replace(/^Cookie:\s*/i, '')).trim().slice(0, 8192),
+     name: String(body.name || '').trim().slice(0, 60),
+     tags: sanitizedTags(body.tags)
+   };
+@@ -149,6 +155,9 @@
+   });
+ 
+   app.post('/api/import/account', importAuth, async (req, res) => {
++    if (req.body.authType !== undefined && !['cookie', 'bearer'].includes(req.body.authType)) {
++      return res.status(400).json({ error: '浏览器导入仅支持 Cookie 或 Bearer 认证' });
++    }
+     const payload = buildImportPayload(req.body);
+     if (!payload.baseUrl) return res.status(400).json({ error: '缺少站点地址' });
+     try {
+@@ -163,7 +172,7 @@
+ 
+     const probe = {
+       baseUrl: payload.baseUrl, panelType: payload.panelType, userId: payload.userId,
+-      authType: 'cookie', headerName: '', refreshMode: 'http', currency: 'auto',
++      authType: payload.authType, authTypeVerified: true, headerName: '', refreshMode: 'http', currency: 'auto',
+       credential: encrypt(payload.credential)
+     };
+     let verification;
+@@ -171,7 +180,9 @@
+       if (payload.adapterId) {
+         // 声明式/自定义 adapter：用适配器自身的余额实现做导入验证。
+         const adapter = getRegistry().get(payload.adapterId);
+-        probe.authType = adapter.auth === 'configurable' ? 'cookie' : adapter.auth;
++        if (adapter.auth !== 'configurable' && adapter.auth !== payload.authType) {
++          throw new Error('所选适配器不支持该登录认证方式');
++        }
+         const result = await adapter.run(createAdapterContext(probe, { dryRun: true }), probe, 'poll');
+         verification = { balance: result.balance, rawBalance: result.rawBalance, checkinSupported: await probeCheckinEndpoint(probe) };
+       } else {
+@@ -193,6 +204,9 @@
+               name: payload.name || old?.name || payload.baseUrl.replace(/^https?:\/\//, ''),
+               userId: payload.userId || old?.userId || '',
+               credential: encrypt(payload.credential),
++              authType: payload.authType,
++              authTypeVerified: true,
++              headerName: '',
+               adapterId: payload.adapterId || (payload.panelType === 'generic' ? 'generic-json' : 'new-api'),
+               tags: [...new Set([...(old?.tags || []), ...payload.tags])].slice(0, 10),
+               source: 'browser-import',
 --- a/src/gateway.js
 +++ b/src/gateway.js
 @@ -1,4 +1,5 @@
@@ -3597,17 +3937,70 @@
            return forward(response, res);
          } catch (error) {
            errors.push(`${account.name}: ${error.message}`);
+--- /dev/null
++++ b/src/newApiProtocol.js
+@@ -0,0 +1,8 @@
++// AnyRouter uses a distinct check-in route. Restrict this compatibility rule to
++// its exact public hostname; arbitrary imported sites keep the New API route.
++export function newApiCheckinPath(baseUrl) {
++  try {
++    if (new URL(baseUrl).hostname === 'anyrouter.top') return '/api/user/sign_in';
++  } catch {}
++  return '/api/user/checkin';
++}
+--- a/src/runner.js
++++ b/src/runner.js
+@@ -91,6 +91,25 @@
+ 
+ export function isHtmlResponse(text, contentType = '') {
+   return /text\/html/i.test(contentType) || /^\s*(?:<!doctype\s+html|<html\b)/i.test(String(text));
++}
++
++export function newApiAuthType(account) {
++  const credential = decrypt(account.credential || '');
++  // Older account forms saved their hidden generic default (bearer) even for
++  // New API Cookie input. Only recognize known session cookie names here;
++  // JWT segments and base64 padding must never determine the auth mode.
++  const legacyCookie = !account.authTypeVerified && /(?:^|;\s*)(?:session|sessionid|session_id|connect\.sid|PHPSESSID)=[^;\s]+(?:\s*;|$)/i.test(credential);
++  return account.authType === 'bearer' && !legacyCookie ? 'bearer' : 'cookie';
++}
++
++export function newApiAuthHeaders(account) {
++  const credential = decrypt(account.credential || '');
++  return {
++    ...(newApiAuthType(account) === 'bearer'
++      ? { authorization: `Bearer ${credential.replace(/^Bearer\s+/i, '')}` }
++      : { cookie: credential }),
++    'new-api-user': String(account.userId || '')
++  };
+ }
+ 
+ export async function call(account, endpoint, method, panelType = 'generic', retried = false) {
+@@ -103,8 +122,7 @@
+   };
+   const token = decrypt(account.credential);
+   if (panelType === 'newapi') {
+-    headers.cookie = token;
+-    headers['new-api-user'] = String(account.userId || '');
++    Object.assign(headers, newApiAuthHeaders(account));
+   } else if (panelType !== 'public') {
+     if (account.authType === 'bearer') headers.authorization = `Bearer ${token}`;
+     if (account.authType === 'cookie') headers.cookie = token;
 --- a/src/server.js
 +++ b/src/server.js
-@@ -1,6 +1,6 @@
+@@ -1,8 +1,9 @@
  import express from 'express';
  import crypto from 'node:crypto';
 -import net from 'node:net';
 +import { currentRuntime } from '../cf/context.js';
  import { encrypt, readStore, writeStore } from './store.js';
- import { estimateAccountCalls, refreshModelCatalog, refreshModelPrice, runAccount, runAll, safeUrl, testModelConnection } from './runner.js';
+-import { estimateAccountCalls, refreshModelCatalog, refreshModelPrice, runAccount, runAll, safeUrl, testModelConnection } from './runner.js';
++import { estimateAccountCalls, newApiAuthType, refreshModelCatalog, refreshModelPrice, runAccount, runAll, safeUrl, testModelConnection } from './runner.js';
++import { APP_VERSION } from './version.js';
  import { installGateway } from './gateway.js';
-@@ -14,12 +14,11 @@
+ import { createSession, validSession } from './session.js';
+ import { installImportRoutes } from './browserImport.js';
+@@ -14,12 +15,11 @@
  import { browserAvailable, openBrowserLogin } from './browser.js';
  import { clearPriceAlerts, markPriceAlertsRead, priceAlertsView, scanPriceAlerts } from './price-alerts.js';
  
@@ -3623,16 +4016,49 @@
  installGateway(app);
  
  function cookies(req) { return Object.fromEntries((req.headers.cookie || '').split(';').filter(Boolean).map(x => x.trim().split('='))); }
-@@ -45,7 +44,7 @@
+@@ -44,8 +44,8 @@
+     res.json({ match: { adapterId: match.adapterId, confidence: match.confidence, reasons: match.reasons || [] }, discovery });
    } catch (error) { res.status(400).json({ error: error.message }); }
  });
- app.get('/health', (_req, res) => res.json({ ok: true }));
+-app.get('/health', (_req, res) => res.json({ ok: true }));
 -app.get('/browser', auth, (_req, res) => res.redirect('/browser/vnc.html?path=browser/websockify&autoconnect=true&resize=scale'));
++app.get('/health', (_req, res) => res.json({ ok: true, version: APP_VERSION }));
 +app.get('/browser', auth, (_req, res) => currentRuntime() ? res.status(501).json({ error: 'Cloudflare 免费版不运行服务器浏览器，请使用原项目的本地浏览器扩展导入登录凭据。' }) : res.redirect('/browser/vnc.html?path=browser/websockify&autoconnect=true&resize=scale'));
  app.use('/browser', auth, express.static(process.env.BROWSER_WEB_ROOT || '/usr/share/novnc'));
  app.get('/api/public/invites', (_req, res) => {
    const db = readStore();
-@@ -180,30 +179,5 @@
+@@ -69,7 +69,7 @@
+ app.get('/api/dashboard', auth, (_req, res) => {
+   const db = readStore();
+   const tags = [...new Set([...(db.tags || []), ...db.accounts.flatMap(account => account.tags || [])])];
+-  res.json({ accounts: db.accounts.map(({ credential, refreshCookie, pricingCookie, apiKey, models, ...x }) => ({ ...x, hasCredential: Boolean(credential), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0 })), tags, pollTags: db.pollTags || [], runs: db.runs.slice(0, 30), priceAlertUnreadCount: priceAlertsView(db).unreadCount });
++  res.json({ accounts: db.accounts.map(({ credential, refreshCookie, pricingCookie, apiKey, models, ...x }) => ({ ...x, authType: x.panelType === 'generic' ? x.authType : newApiAuthType({ ...x, credential }), hasCredential: Boolean(credential), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0 })), tags, pollTags: db.pollTags || [], runs: db.runs.slice(0, 30), priceAlertUnreadCount: priceAlertsView(db).unreadCount });
+ });
+ app.get('/api/stats', auth, (_req, res) => {
+   const db = readStore();
+@@ -96,10 +96,19 @@
+   const b = req.body;
+   if (!b.name || !b.baseUrl) return res.status(400).json({ error: '名称和站点地址必填' });
+   const db = readStore(); const old = b.id && db.accounts.find(x => x.id === b.id);
++  const panelType = b.panelType || old?.panelType || 'auto';
++  const oldAuthType = old && (old.panelType === 'generic' ? old.authType || 'bearer' : newApiAuthType(old));
++  const authType = b.authType || oldAuthType || (panelType === 'generic' ? 'bearer' : 'cookie');
++  const allowedAuthTypes = panelType === 'generic' ? ['bearer', 'cookie', 'header', 'none'] : ['bearer', 'cookie'];
++  if (!allowedAuthTypes.includes(authType)) return res.status(400).json({ error: '所选面板不支持此认证方式' });
++  let credential = String(b.credential || '').trim();
++  if (authType === 'bearer') credential = credential.replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '').trim();
++  if (authType === 'cookie') credential = credential.replace(/^Cookie:\s*/i, '').trim();
++  if (old?.credential && authType !== oldAuthType && !credential) return res.status(400).json({ error: '切换认证方式时，请填写对应的新登录凭据；原凭据已保留' });
+   const tags = b.tags === undefined ? old?.tags || [] : Array.isArray(b.tags) ? b.tags : String(b.tags || '').split(/[,，]/);
+   const account = {
+-    ...old, id: old?.id || crypto.randomUUID(), name: b.name.trim(), baseUrl: b.baseUrl.trim().replace(/\/$/, ''), inviteUrl: b.inviteUrl?.trim() || '', modelBaseUrl: b.modelBaseUrl?.trim().replace(/\/$/, '') || '', panelType: b.panelType || 'auto', currency: b.currency || 'auto', userId: b.userId?.trim() || '', modelName: b.modelName !== undefined ? b.modelName.trim() : old?.modelName || '', tags: [...new Set(tags.map(x => String(x).trim()).filter(Boolean))].slice(0, 10), balancePath: b.balancePath?.trim() || '', balanceField: b.balanceField || 'balance', balanceDivisor: b.balanceDivisor || '1', checkinPath: b.checkinPath?.trim() || '', checkinMethod: b.checkinMethod || 'POST', authType: b.authType || 'bearer', headerName: b.headerName || '', refreshPath: b.refreshPath?.trim() || '', refreshMode: b.refreshMode === 'browser' ? 'browser' : 'http', enabled: b.enabled !== false,
+-    credential: b.credential ? encrypt(b.credential.replace(/^Bearer\s+/i, '')) : old?.credential || '',
++    ...old, id: old?.id || crypto.randomUUID(), name: b.name.trim(), baseUrl: b.baseUrl.trim().replace(/\/$/, ''), inviteUrl: b.inviteUrl?.trim() || '', modelBaseUrl: b.modelBaseUrl?.trim().replace(/\/$/, '') || '', panelType, currency: b.currency || 'auto', userId: b.userId?.trim() || '', modelName: b.modelName !== undefined ? b.modelName.trim() : old?.modelName || '', tags: [...new Set(tags.map(x => String(x).trim()).filter(Boolean))].slice(0, 10), balancePath: b.balancePath?.trim() || '', balanceField: b.balanceField || 'balance', balanceDivisor: b.balanceDivisor || '1', checkinPath: b.checkinPath?.trim() || '', checkinMethod: b.checkinMethod || 'POST', authType, authTypeVerified: true, headerName: b.headerName || '', refreshPath: b.refreshPath?.trim() || '', refreshMode: b.refreshMode === 'browser' ? 'browser' : 'http', enabled: b.enabled !== false,
++    credential: credential ? encrypt(credential) : old?.credential || '',
+     refreshCookie: b.refreshCookie ? encrypt(b.refreshCookie.replace(/^Cookie:\s*/i, '')) : old?.refreshCookie || '',
+     pricingCookie: b.pricingCookie ? encrypt(b.pricingCookie.replace(/^Cookie:\s*/i, '')) : old?.pricingCookie || '',
+     apiKey: b.apiKey ? encrypt(b.apiKey.replace(/^Bearer\s+/i, '')) : old?.apiKey || '', updatedAt: new Date().toISOString()
+@@ -180,30 +189,5 @@
  app.post('/api/accounts/:id/:action', auth, async (req, res) => { try { res.json(await runAccount(req.params.id, req.params.action)); } catch (e) { res.status(400).json({ error: e.message }); } });
  app.post('/api/run-all/:action', auth, async (req, res) => { await runAll(req.params.action); res.json({ ok: true }); });
  
@@ -3736,6 +4162,264 @@
    decipher.setAuthTag(tag);
    return Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8');
  }
+--- /dev/null
++++ b/src/version.js
+@@ -0,0 +1 @@
++export const APP_VERSION = '1.0.1-cf.1';
+--- /dev/null
++++ b/test/accountAuth.test.js
+@@ -0,0 +1,77 @@
++import test, { after } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++
++process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sph-account-auth-'));
++process.env.APP_SECRET = 'account-auth-test-secret';
++const { createApp } = await import('../src/server.js');
++const { decrypt, encrypt, readStore, mutateStore } = await import('../src/store.js');
++const { APP_VERSION } = await import('../src/version.js');
++const app = createApp({ password: 'fixture-password', sessionSecret: 'fixture-session-secret' });
++const server = app.listen(0, '127.0.0.1');
++await new Promise(resolve => server.once('listening', resolve));
++const base = `http://127.0.0.1:${server.address().port}`;
++const login = await fetch(`${base}/api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: 'fixture-password' }) });
++const cookie = login.headers.get('set-cookie').split(';')[0];
++after(() => server.close());
++async function save(payload) {
++  const response = await fetch(`${base}/api/accounts`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
++  return { status: response.status, body: await response.json() };
++}
++const fields = { name: '测试账号', baseUrl: 'https://example.com', panelType: 'newapi', userId: '42' };
++
++test('new panel accounts default to cookie and normalize a copied Cookie header', async () => {
++  const response = await save({ ...fields, credential: ' Cookie: session=fixture-cookie ' });
++  assert.equal(response.status, 200);
++  const account = readStore().accounts.find(account => account.id === response.body.id);
++  assert.equal(account.authType, 'cookie');
++  assert.equal(decrypt(account.credential), 'session=fixture-cookie');
++  assert.equal(account.authTypeVerified, true);
++});
++
++test('editing a bearer account without credentials preserves its encrypted login token', async () => {
++  const created = await save({ ...fields, authType: 'bearer', credential: 'Authorization: Bearer fixture-login-token' });
++  const original = readStore().accounts.find(account => account.id === created.body.id);
++  const response = await save({ ...fields, id: original.id, name: '已改名称', credential: '' });
++  assert.equal(response.status, 200);
++  const account = readStore().accounts.find(account => account.id === original.id);
++  assert.equal(account.authType, 'bearer');
++  assert.equal(account.credential, original.credential);
++  assert.equal(decrypt(account.credential), 'fixture-login-token');
++});
++
++test('switching authentication requires a new credential and leaves the previous account intact on failure', async () => {
++  const created = await save({ ...fields, authType: 'cookie', credential: 'session=fixture-old-cookie' });
++  const original = readStore().accounts.find(account => account.id === created.body.id);
++  const rejected = await save({ ...fields, id: original.id, authType: 'bearer', credential: '' });
++  assert.equal(rejected.status, 400);
++  assert.match(rejected.body.error, /切换认证方式/);
++  assert.deepEqual(readStore().accounts.find(account => account.id === original.id), original);
++  const accepted = await save({ ...fields, id: original.id, authType: 'bearer', credential: 'Bearer fixture-new-token' });
++  assert.equal(accepted.status, 200);
++  const changed = readStore().accounts.find(account => account.id === original.id);
++  assert.equal(changed.authType, 'bearer');
++  assert.equal(decrypt(changed.credential), 'fixture-new-token');
++});
++
++test('legacy mislabeled cookies display as cookie and can be saved without replacing the secret', async () => {
++  const credential = encrypt('session=fixture-legacy-cookie');
++  mutateStore(db => db.accounts.push({ ...fields, id: 'legacy-auth-account', authType: 'bearer', credential }));
++  const dashboard = await (await fetch(`${base}/api/dashboard`, { headers: { cookie } })).json();
++  const view = dashboard.accounts.find(account => account.id === 'legacy-auth-account');
++  assert.equal(view.authType, 'cookie');
++  assert.equal('credential' in view, false);
++  const response = await save({ ...fields, id: 'legacy-auth-account', authType: 'cookie', credential: '' });
++  assert.equal(response.status, 200);
++  const account = readStore().accounts.find(account => account.id === 'legacy-auth-account');
++  assert.equal(account.authType, 'cookie');
++  assert.equal(account.credential, credential);
++});
++
++test('health reports a deployable application version without requiring a session', async () => {
++  const response = await fetch(`${base}/health`);
++  assert.equal(response.status, 200);
++  assert.deepEqual(await response.json(), { ok: true, version: APP_VERSION });
++});
+--- a/test/adapters.test.js
++++ b/test/adapters.test.js
+@@ -16,8 +16,16 @@
+ }));
+ 
+ const realFetch = globalThis.fetch;
++let requiredAuth = null;
+ globalThis.fetch = async (input, init = {}) => {
+   const pathname = new URL(String(input instanceof Request ? input.url : input)).pathname;
++  if (requiredAuth && pathname.startsWith('/api/user/')) {
++    const headers = new Headers(init.headers);
++    const allowed = headers.get('new-api-user') === '42' && (requiredAuth.type === 'bearer'
++      ? headers.get('authorization') === `Bearer ${requiredAuth.credential}` && !headers.has('cookie')
++      : headers.get('cookie') === requiredAuth.credential && !headers.has('authorization'));
++    if (!allowed) return new Response(JSON.stringify({ success: false, message: 'Invalid authentication headers' }), { status: 401 });
++  }
+   const hit = upstream.get(pathname) || { status: 404, body: { message: 'Not Found' } };
+   return { ok: hit.status < 400, status: hit.status, headers: new Headers({ 'content-type': 'application/json' }), text: async () => JSON.stringify(hit.body) };
+ };
+@@ -95,4 +103,37 @@
+   assert.deepEqual(checkin, { status: 'ok', message: '签到成功' });
+ });
+ 
++test('legacy New API forms mislabeled session Cookies as bearer without breaking existing accounts', async () => {
++  requiredAuth = { type: 'cookie', credential: 'session=legacy-hidden-bearer-cookie' };
++  mutateStore(db => db.accounts.push({ id: 'legacy-mislabeled', name: '旧表单 Cookie', baseUrl: 'https://example.com', panelType: 'newapi', userId: '42', authType: 'bearer', credential: encrypt(requiredAuth.credential), tags: [], enabled: true }));
++  try {
++    const poll = await runAccount('legacy-mislabeled', 'poll');
++    assert.equal(poll.lastStatus, 'ok', poll.lastError);
++    const checked = await runAccount('legacy-mislabeled', 'checkin');
++    assert.equal(checked.lastCheckinStatus, 'ok', checked.lastError);
++  } finally { requiredAuth = null; }
++});
++
++test('New API Bearer credentials preserve JWT and base64 padding and explicit verified modes', async () => {
++  try {
++    for (const [index, credential] of ['eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.c2lnbmF0dXJl==', 'ZmFrZS1iYXNlNjQ=', 'session=opaque-verified-access-token'].entries()) {
++      requiredAuth = { type: 'bearer', credential };
++      const account = { baseUrl: 'https://example.com', userId: '42', authType: 'bearer', authTypeVerified: index === 2, credential: encrypt(credential), currency: 'auto' };
++      const result = await newApi.run(createAdapterContext(account), account, 'checkin');
++      assert.equal(result.checkin.status, 'ok');
++      assert.equal(result.rawBalance, 1000000);
++    }
++  } finally { requiredAuth = null; }
++});
++
++test('New API context balance and check-in include Bearer and the user ID', async () => {
++  requiredAuth = { type: 'bearer', credential: 'fixture-context-bearer-token' };
++  const context = createAdapterContext({ baseUrl: 'https://example.com', userId: '42', authType: 'bearer', credential: encrypt(requiredAuth.credential) });
++  try {
++    assert.equal((await newApi.getUser(context)).id, 42);
++    assert.equal((await newApi.getBalance(context, { currency: 'auto' })).rawBalance, 1000000);
++    assert.equal((await newApi.checkin(context)).status, 'ok');
++  } finally { requiredAuth = null; }
++});
++
+ after(() => { globalThis.fetch = realFetch; });
+--- a/test/browserImport.test.js
++++ b/test/browserImport.test.js
+@@ -15,14 +15,25 @@
+ }));
+ 
+ const realFetch = globalThis.fetch;
+-globalThis.fetch = async (input) => {
++const remoteRequests = [];
++let requiredAuth = null;
++globalThis.fetch = async (input, init = {}) => {
+   const path = new URL(String(input instanceof Request ? input.url : input)).pathname;
++  const headers = new Headers(init.headers);
++  remoteRequests.push({ path, method: init.method || 'GET', headers });
++  if (requiredAuth && path.startsWith('/api/user/')) {
++    const allowed = headers.get('new-api-user') === '42' && (requiredAuth.type === 'bearer'
++      ? headers.get('authorization') === `Bearer ${requiredAuth.credential}` && !headers.has('cookie')
++      : headers.get('cookie') === requiredAuth.credential && !headers.has('authorization'));
++    if (!allowed) return new Response(JSON.stringify({ success: false, message: 'Invalid authentication headers' }), { status: 401 });
++  }
+   const hit = upstream.get(path) || { status: 404, body: { message: 'Not Found' } };
+   return { ok: hit.status < 400, status: hit.status, headers: new Headers({ 'content-type': 'application/json' }), text: async () => JSON.stringify(hit.body) };
+ };
+ 
+ const { installImportRoutes, rotateImportToken, revokeImportToken } = await import('../src/browserImport.js');
+-const { readStore } = await import('../src/store.js');
++const { decrypt, readStore } = await import('../src/store.js');
++const { runAccount } = await import('../src/runner.js');
+ 
+ const app = express();
+ app.use(express.json());
+@@ -247,3 +258,86 @@
+   assert.equal(legacy.adapterId, 'new-api');
+   assert.equal(legacy.source, 'browser-import');
+ });
++
++test('Bearer imports retain the authentication mode for verification, balance and check-in', async () => {
++  const previousCheckin = upstream.get('/api/user/checkin');
++  upstream.set('/api/user/checkin', { status: 200, body: { success: true, message: '签到成功' } });
++  requiredAuth = { type: 'bearer', credential: 'fixture-browser-access-token' };
++  try {
++    for (const adapterId of ['', 'new-api', 'one-api']) {
++      remoteRequests.length = 0;
++      const response = await callApi('/api/import/account', {
++        method: 'POST', headers: authHeaders,
++        body: JSON.stringify({ ...goodPayload, baseUrl: 'https://example.net', adapterId, authType: 'bearer', credential: `Authorization: Bearer ${requiredAuth.credential}` })
++      });
++      assert.equal(response.status, 200, JSON.stringify(response.body));
++      assert.equal(response.body.verification.checkinSupported, true);
++      assert.ok(remoteRequests.every(request => request.method === 'GET'), 'import must remain read-only');
++      const account = readStore().accounts.find(x => x.id === response.body.account.id);
++      assert.equal(account.authType, 'bearer');
++      assert.equal(decrypt(account.credential), requiredAuth.credential);
++      assert.ok(!JSON.stringify(readStore()).includes(requiredAuth.credential), 'token must stay encrypted in storage');
++      assert.ok(!JSON.stringify(response.body).includes(requiredAuth.credential));
++      const polled = await runAccount(account.id, 'poll');
++      assert.equal(polled.lastStatus, 'ok', polled.lastError);
++      const checked = await runAccount(account.id, 'checkin');
++      assert.equal(checked.lastCheckinStatus, 'ok', checked.lastError);
++      const authenticated = remoteRequests.filter(request => request.path.startsWith('/api/user/'));
++      assert.ok(authenticated.some(request => request.path === '/api/user/checkin' && request.method === 'POST'));
++      assert.ok(authenticated.every(request => request.headers.get('authorization') === `Bearer ${requiredAuth.credential}` && request.headers.get('new-api-user') === '42' && !request.headers.has('cookie')));
++      assert.ok(remoteRequests.filter(request => request.path === '/api/status').every(request => !request.headers.has('authorization') && !request.headers.has('cookie')));
++    }
++  } finally {
++    requiredAuth = null;
++    upstream.set('/api/user/checkin', previousCheckin);
++  }
++});
++
++test('re-import switches Cookie and Bearer credentials together and defaults to Cookie', async () => {
++  let accountId;
++  try {
++    for (const authType of ['cookie', 'bearer', undefined]) {
++      const type = authType || 'cookie';
++      requiredAuth = { type, credential: type === 'bearer' ? 'fixture-switched-access-token' : 'session=fixture-switched-cookie' };
++      const response = await callApi('/api/import/account', {
++        method: 'POST', headers: authHeaders,
++        body: JSON.stringify({ ...goodPayload, baseUrl: 'https://www.example.net', authType, credential: requiredAuth.credential })
++      });
++      assert.equal(response.status, 200, JSON.stringify(response.body));
++      assert.equal(response.body.result, accountId ? 'updated' : 'created');
++      if (accountId) assert.equal(response.body.account.id, accountId);
++      accountId = response.body.account.id;
++      const account = readStore().accounts.find(x => x.id === accountId);
++      assert.equal(account.authType, type);
++      assert.equal(decrypt(account.credential), requiredAuth.credential);
++      assert.equal((await runAccount(accountId, 'poll')).lastStatus, 'ok');
++    }
++  } finally { requiredAuth = null; }
++});
++
++test('failed Bearer verification preserves the existing credential and authentication mode', async () => {
++  const account = readStore().accounts.find(x => x.baseUrl === 'https://www.example.net');
++  const previous = { credential: account.credential, authType: account.authType };
++  requiredAuth = { type: 'bearer', credential: 'expected-token-not-provided' };
++  try {
++    const response = await callApi('/api/import/account', {
++      method: 'POST', headers: authHeaders,
++      body: JSON.stringify({ ...goodPayload, baseUrl: account.baseUrl, authType: 'bearer', credential: 'fixture-invalid-bearer-token' })
++    });
++    assert.equal(response.status, 400);
++    const saved = readStore().accounts.find(x => x.id === account.id);
++    assert.deepEqual({ credential: saved.credential, authType: saved.authType }, previous);
++    assert.ok(!JSON.stringify(response.body).includes('fixture-invalid-bearer-token'));
++    assert.ok(!JSON.stringify(readStore().importRecords).includes('fixture-invalid-bearer-token'));
++  } finally { requiredAuth = null; }
++});
++
++test('browser import rejects arbitrary authentication modes before contacting the site', async () => {
++  remoteRequests.length = 0;
++  const response = await callApi('/api/import/account', {
++    method: 'POST', headers: authHeaders,
++    body: JSON.stringify({ ...goodPayload, authType: 'header', headerName: 'x-custom-secret' })
++  });
++  assert.equal(response.status, 400);
++  assert.equal(remoteRequests.length, 0);
++});
 --- a/test/detector.test.js
 +++ b/test/detector.test.js
 @@ -71,13 +71,14 @@
@@ -3799,7 +4483,7 @@
 +});
 --- /dev/null
 +++ b/test/extensionScan.test.js
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,439 @@
 +import test from 'node:test';
 +import assert from 'node:assert/strict';
 +import fs from 'node:fs';
@@ -3816,9 +4500,9 @@
 +  checkin: { status: 200, data: { success: true } }
 +};
 +
-+function makeProbe(fetch, storage = {}) {
++function makeProbe(fetch, storage = {}, origin = fixture.origin) {
 +  return vm.runInNewContext(`${probeSource}\nprobeInPage;`, {
-+    location: { origin: fixture.origin }, document: { title: fixture.title },
++    location: { origin }, document: { title: fixture.title },
 +    localStorage: storage.localStorage || emptyStorage, sessionStorage: storage.sessionStorage || emptyStorage,
 +    fetch, AbortController, Date, setTimeout, clearTimeout
 +  });
@@ -3826,13 +4510,13 @@
 +function response(data, status = 200) { return { status, text: async () => JSON.stringify(data) }; }
 +const settle = () => new Promise(resolve => setImmediate(resolve));
 +
-+async function makePopup({ inject, query, timerCap = 35 } = {}) {
++async function makePopup({ inject, query, fetch, cookies, timerCap = 35 } = {}) {
 +  const nodes = new Map();
 +  const node = selector => {
 +    if (!nodes.has(selector)) nodes.set(selector, { value: '', textContent: '', innerHTML: '', disabled: false, open: false });
 +    return nodes.get(selector);
 +  };
-+  const calls = { tabs: 0, injections: 0 };
++  const calls = { tabs: 0, injections: 0, cookies: 0, stored: [] };
 +  const controls = { ids: [], picks: [] };
 +  const querySelectorAll = selector => {
 +    const html = node('#results').innerHTML;
@@ -3853,8 +4537,9 @@
 +      runtime: {},
 +      storage: { local: {
 +        get(_keys, callback) { callback({ hubUrl: 'https://hub.example', importToken: 'fixture-import-token' }); },
-+        set(_settings, callback) { callback(); }
++        set(settings, callback) { calls.stored.push(settings); callback(); }
 +      } },
++      cookies: { getAll(_filter, callback) { calls.cookies++; callback(cookies || []); } },
 +      tabs: { query(filter, callback) {
 +        calls.tabs++;
 +        if (query) query(filter, callback);
@@ -3866,12 +4551,12 @@
 +        else callback([{ result: fixture }]);
 +      } }
 +    },
-+    dedupeOrigins, detectSite, describeSite, URL, Promise,
++    dedupeOrigins, detectSite, describeSite, URL, Promise, AbortController, fetch, confirm: () => true,
 +    // Accelerate timeout fixtures; no real browser is launched by these tests.
 +    setTimeout: (callback, ms) => setTimeout(callback, Math.min(ms, timerCap)),
 +    clearTimeout
 +  };
-+  const code = source.replace(/^import[^\n]*\n/gm, '') + '\n;globalThis.scanTest = { runScan, getResults: () => [...scanResults.values()] };';
++  const code = source.replace(/^import[^\n]*\n/gm, '') + '\n;globalThis.scanTest = { runScan, importSelected, getResults: () => [...scanResults.values()] };';
 +  vm.runInNewContext(code, context);
 +  await settle();
 +  return { ...context.scanTest, node, calls, controls };
@@ -4073,6 +4758,241 @@
 +  popup.controls.picks[0].onchange();
 +  assert.equal(popup.node('#importBtn').disabled, false);
 +});
++
++function fixtureStorage(entries) {
++  return { length: entries.length, key: index => entries[index][0], getItem: key => entries.find(entry => entry[0] === key)?.[1] };
++}
++
++test('One API user.token is validated with Bearer and retained only after successful self', async () => {
++  const token = 'fixture-login-access-token';
++  const calls = [];
++  const probe = makeProbe(async (path, options) => {
++    calls.push({ path, ...options });
++    if (path === '/api/status') return response(fixture.status.data);
++    if (path === '/api/user/self') return options.headers.authorization === `Bearer ${token}` && options.headers['new-api-user'] === '42'
++      ? response(fixture.self.data) : response({ success: false, message: 'Unauthorized, invalid access token' }, 401);
++    return response({ success: true });
++  }, { localStorage: fixtureStorage([['user', JSON.stringify({ id: 42, token })]]) });
++  const result = await probe('https://hub.example');
++  assert.equal(detectSite(result).loggedIn, true);
++  assert.equal(result.authType, 'bearer');
++  assert.equal(result.authCredential, token);
++  assert.equal(calls.filter(call => call.path === '/api/user/self').length, 2);
++  assert.equal(calls[0].headers.authorization, undefined);
++  assert.equal(calls.at(-1).headers.authorization, `Bearer ${token}`);
++  assert.equal(calls.at(-1).headers['new-api-user'], '42');
++  assert.ok(calls.every(call => call.method === 'GET' && call.redirect === 'error'));
++});
++
++test('session access_token is supported and unvalidated/model keys never become import credentials', async () => {
++  const token = 'fixture-session-login';
++  const attempted = [];
++  const storage = { sessionStorage: fixtureStorage([['uid', '42'], ['access_token', token], ['api_key', 'sk-fixture-key'], ['refresh_token', 'fixture-refresh'], ['token', 'sk-fixture-key']]) };
++  const probe = makeProbe(async (path, options) => {
++    if (path === '/api/status') return response(fixture.status.data);
++    if (path === '/api/user/self') {
++      attempted.push(options.headers.authorization || 'cookie');
++      return response({ success: false, message: 'invalid access token' }, 401);
++    }
++    return response({}, 404);
++  }, storage);
++  const result = await probe('https://hub.example');
++  assert.deepEqual(attempted, ['cookie', `Bearer ${token}`]);
++  assert.equal(result.authCredential, '');
++  assert.equal(detectSite(result).importable, false);
++});
++
++test('working Cookie login takes priority over a stale stored access token', async () => {
++  const headers = [];
++  const probe = makeProbe(async (path, options) => {
++    headers.push(options.headers);
++    if (path === '/api/status') return response(fixture.status.data);
++    if (path === '/api/user/self') return response(fixture.self.data);
++    return response({ success: true });
++  }, { localStorage: fixtureStorage([['user', JSON.stringify({ id: 42, access_token: 'stale-fixture-token' })]]) });
++  const result = await probe('https://hub.example');
++  assert.equal(result.authType, 'cookie');
++  assert.equal(result.authCredential, '');
++  assert.ok(headers.every(header => !header.authorization));
++});
++
++test('AnyRouter scan only GETs sign_in and does not trigger a real check-in', async () => {
++  const paths = [];
++  const probe = makeProbe(async (path, options) => {
++    assert.equal(options.method, 'GET');
++    paths.push(path);
++    if (path === '/api/status') return response(fixture.status.data);
++    if (path === '/api/user/self') return response(fixture.self.data);
++    return response({}, 405);
++  }, {}, 'https://anyrouter.top');
++  await probe('https://hub.example');
++  assert.deepEqual(paths, ['/api/status', '/api/user/self', '/api/user/sign_in']);
++});
++
++test('Bearer import sends validated token only to configured hub without reading Cookie or persisting token', async () => {
++  const token = 'fixture-validated-login-token';
++  const requests = [];
++  const popup = await makePopup({
++    inject(_request, callback) { callback([{ result: { ...fixture, authType: 'bearer', authCredential: token } }]); },
++    async fetch(url, options) {
++      requests.push({ url, ...options });
++      return { status: 200, json: async () => url.includes('/check?') ? { exists: false } : { result: 'created' } };
++    }
++  });
++  await popup.runScan('current');
++  assert.ok(!popup.node('#results').innerHTML.includes(token));
++  await popup.importSelected();
++  assert.equal(popup.calls.cookies, 0);
++  assert.equal(popup.calls.stored.length, 0);
++  assert.equal(requests.length, 2);
++  assert.ok(requests.every(request => request.url.startsWith('https://hub.example/')));
++  assert.ok(requests.every(request => request.redirect === 'error'));
++  const payload = JSON.parse(requests[1].body);
++  assert.equal(payload.authType, 'bearer');
++  assert.equal(payload.credential, token);
++  assert.equal(payload.userId, '42');
++  assert.equal(requests[1].headers.authorization, 'Bearer fixture-import-token');
++  assert.equal(popup.getResults().length, 0);
++});
++
++test('Cookie import still reads browser cookies only when user starts import', async () => {
++  let imported;
++  const popup = await makePopup({
++    cookies: [{ name: 'session', value: 'fixture-cookie' }],
++    async fetch(url, options) {
++      if (options.body) imported = JSON.parse(options.body);
++      return { status: 200, json: async () => url.includes('/check?') ? { exists: false } : { result: 'created' } };
++    }
++  });
++  await popup.runScan('current');
++  assert.equal(popup.calls.cookies, 0);
++  await popup.importSelected();
++  assert.equal(popup.calls.cookies, 1);
++  assert.equal(imported.authType, 'cookie');
++  assert.equal(imported.credential, 'session=fixture-cookie');
++});
++
++test('corrected user ID is revalidated with stored Bearer before import', async () => {
++  let imported, attempts = 0;
++  const popup = await makePopup({
++    inject(request, callback) {
++      attempts++;
++      if (attempts === 1) callback([{ result: { ...fixture, userId: '', candidates: [], self: { status: 401, data: { message: '缺少 New-Api-User' } } } }]);
++      else {
++        assert.equal(request.args[1].userId, '42');
++        callback([{ result: { ...fixture, authType: 'bearer', authCredential: 'fixture-corrected-token' } }]);
++      }
++    },
++    async fetch(url, options) {
++      if (options.body) imported = JSON.parse(options.body);
++      return { status: 200, json: async () => url.includes('/check?') ? { exists: false } : { result: 'created' } };
++    }
++  });
++  await popup.runScan('current');
++  popup.controls.ids[0].value = '42';
++  popup.controls.ids[0].oninput();
++  popup.controls.picks[0].checked = true;
++  popup.controls.picks[0].onchange();
++  await popup.importSelected();
++  assert.equal(attempts, 2);
++  assert.equal(imported.authType, 'bearer');
++  assert.equal(imported.credential, 'fixture-corrected-token');
++  assert.equal(popup.calls.cookies, 0);
++});
++
++test('manual user ID is tried before stale storage user IDs', async () => {
++  const ids = [];
++  const probe = makeProbe(async (path, options) => {
++    if (path === '/api/status') return response(fixture.status.data);
++    if (path === '/api/user/self') { ids.push(options.headers['new-api-user']); return response(fixture.self.data); }
++    return response({ success: true });
++  }, { localStorage: fixtureStorage([['user', JSON.stringify({ id: 11 })]]) });
++  await probe('https://hub.example', { userId: '42' });
++  assert.deepEqual(ids, ['42']);
++});
++
++test('import timeout includes response body and restores controls without leaking credentials', async () => {
++  let signal;
++  const popup = await makePopup({ async fetch(_url, options) {
++    signal = options.signal;
++    return { status: 200, json: () => new Promise(() => {}) };
++  } });
++  await popup.runScan('current');
++  await popup.importSelected();
++  assert.match(popup.node('#importStatus').textContent, /积分台请求超时/);
++  assert.equal(signal.aborted, true);
++  assert.equal(popup.node('#importBtn').disabled, false);
++});
+--- /dev/null
++++ b/test/newApiProtocol.test.js
+@@ -0,0 +1,39 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { newApiCheckinPath } from '../src/newApiProtocol.js';
++await import('../src/runner.js');
++const newApi = (await import('../adapters/new-api.js')).default;
++
++test('AnyRouter check-in routing matches only its exact hostname', () => {
++  assert.equal(newApiCheckinPath('https://anyrouter.top'), '/api/user/sign_in');
++  assert.equal(newApiCheckinPath('https://ANYROUTER.TOP/console'), '/api/user/sign_in');
++  for (const url of ['https://example.com', 'https://anyrouter.top.example.com', 'https://api.anyrouter.top', 'https://evilanyrouter.top', 'https://anyrouter.top@evil.example', 'invalid']) {
++    assert.equal(newApiCheckinPath(url), '/api/user/checkin', url);
++  }
++});
++
++test('AnyRouter probes remain read-only and check-in sends exactly one POST to sign_in', async () => {
++  const requests = [];
++  const ctx = {
++    baseUrl: 'https://anyrouter.top', userId: '42',
++    async fetchJson(path, options = {}) {
++      requests.push({ path, method: options.method || 'GET', headers: options.headers });
++      return { status: 200, data: { success: true, message: '签到成功' } };
++    }
++  };
++  assert.equal((await newApi.getCheckinStatus(ctx)).supported, true);
++  assert.deepEqual(requests, [{ path: '/api/user/sign_in', method: 'GET', headers: { 'new-api-user': '42' } }]);
++  assert.equal((await newApi.checkin(ctx)).status, 'ok');
++  assert.equal(requests.length, 2);
++  assert.deepEqual(requests[1], { path: '/api/user/sign_in', method: 'POST', headers: { 'new-api-user': '42' } });
++});
++
++test('failed AnyRouter writes never fall back to another check-in endpoint', async () => {
++  const requests = [];
++  const ctx = { baseUrl: 'https://anyrouter.top', userId: '42', async fetchJson(path, options) {
++    requests.push({ path, method: options.method });
++    return { status: 403, data: { success: false, message: 'Unauthorized' } };
++  } };
++  await assert.rejects(newApi.checkin(ctx), /Unauthorized/);
++  assert.deepEqual(requests, [{ path: '/api/user/sign_in', method: 'POST' }]);
++});
+--- a/test/ui.test.js
++++ b/test/ui.test.js
+@@ -1,6 +1,25 @@
+ import test from 'node:test';
+ import assert from 'node:assert/strict';
+ import fs from 'node:fs';
++import vm from 'node:vm';
++
++test('account form uses the visible panel authentication and preserves blank credentials', () => {
++  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
++  const start = source.indexOf('function accountFormValues(');
++  const end = source.indexOf("\n$('#accountForm').onsubmit", start);
++  const convert = vm.runInNewContext(`${source.slice(start, end)}\naccountFormValues;`);
++  const cookie = convert({ panelType: 'auto', authType: 'bearer', newapiAuthType: 'cookie', credential: '', genericCredential: 'hidden-token' });
++  assert.equal(cookie.authType, 'cookie');
++  assert.equal(cookie.credential, '');
++  assert.equal('genericCredential' in cookie, false);
++  assert.equal('newapiAuthType' in cookie, false);
++  const bearer = convert({ panelType: 'newapi', authType: 'cookie', newapiAuthType: 'bearer', credential: 'login-token', genericCredential: 'hidden-cookie' });
++  assert.equal(bearer.authType, 'bearer');
++  assert.equal(bearer.credential, 'login-token');
++  const generic = convert({ panelType: 'generic', authType: 'header', newapiAuthType: 'cookie', credential: 'hidden-cookie', genericCredential: 'custom-token' });
++  assert.equal(generic.authType, 'header');
++  assert.equal(generic.credential, 'custom-token');
++});
+ 
+ test('add-site action clears the previous edit id', () => {
+   const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
 --- /dev/null
 +++ b/wrangler.jsonc
 @@ -0,0 +1,25 @@
@@ -4140,8 +5060,21 @@
 +exit /b 1
 --- /dev/null
 +++ b/验证记录.md
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,72 @@
 +# Cloudflare 适配验证记录
++
++## 1.0.1-cf.1 / 扩展 1.0.3：网页登录认证与 AnyRouter 签到
++
++- 2026-12-05（Asia/Shanghai）：扩展 Cookie 失败后尝试常见网页登录 Bearer 字段；用户更正 ID 后重新只读验证；成功令牌仅保留在当前扩展窗口内存。
++- 导入请求禁止重定向，30 秒超时覆盖响应体读取；服务端只接受 Cookie/Bearer，并在验证后加密保存。同一账号重导入同步认证方式。
++- 查询与签到保留 New-Api-User；兼容旧表单误标为 Bearer 的 session Cookie。手动表单提供认证方式选择，禁止未填新凭据时切换认证。
++- 精确域名 anyrouter.top 使用 /api/user/sign_in；其他域名保留 /api/user/checkin。失败不会触发第二次 POST 回退。
++- 完整 Node 测试 161/161，SQLite 存储 6/6，Wrangler dry-run 构建成功，Workers 运行时 40/40。
++- 日志：verification/extension-1.0.3-tests.txt 为最终 161 项 Node；verification/auth-1.0.3-tests.txt 为整套运行日志（该轮 Node 158 项，之后新增 3 项扩展回归并全量重跑 Node）。
++- 运行时测试覆盖持久化、加密、DO 重启后 Bearer、单次签到 POST 与 AnyRouter 路径；目标网站响应来自本地夹具，不能当作真实 AnyRouter 账号成功证明。
++- /health 增加 version=1.0.1-cf.1，便于部署后确认。真实云端部署及浏览器结果在交付说明中据实补充。
++- 协议参考：eooce/AnyRouter-Auto-Checkin@4be6c71aed59e4d32e1115a1b4e5f286db049e50 app.py:246；songquanpeng/one-api@8df4a2670b98266bd287c698243fff327d9748cf web/default/src/helpers/auth-header.js。
++
 +
 +- 版本：`1.0.0-cf.1`
 +- 日期：2026-12-05；用户时区：Asia/Shanghai。

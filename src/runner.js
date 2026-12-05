@@ -93,6 +93,25 @@ export function isHtmlResponse(text, contentType = '') {
   return /text\/html/i.test(contentType) || /^\s*(?:<!doctype\s+html|<html\b)/i.test(String(text));
 }
 
+export function newApiAuthType(account) {
+  const credential = decrypt(account.credential || '');
+  // Older account forms saved their hidden generic default (bearer) even for
+  // New API Cookie input. Only recognize known session cookie names here;
+  // JWT segments and base64 padding must never determine the auth mode.
+  const legacyCookie = !account.authTypeVerified && /(?:^|;\s*)(?:session|sessionid|session_id|connect\.sid|PHPSESSID)=[^;\s]+(?:\s*;|$)/i.test(credential);
+  return account.authType === 'bearer' && !legacyCookie ? 'bearer' : 'cookie';
+}
+
+export function newApiAuthHeaders(account) {
+  const credential = decrypt(account.credential || '');
+  return {
+    ...(newApiAuthType(account) === 'bearer'
+      ? { authorization: `Bearer ${credential.replace(/^Bearer\s+/i, '')}` }
+      : { cookie: credential }),
+    'new-api-user': String(account.userId || '')
+  };
+}
+
 export async function call(account, endpoint, method, panelType = 'generic', retried = false) {
   const url = await safeUrl(account.baseUrl, endpoint);
   const headers = {
@@ -103,8 +122,7 @@ export async function call(account, endpoint, method, panelType = 'generic', ret
   };
   const token = decrypt(account.credential);
   if (panelType === 'newapi') {
-    headers.cookie = token;
-    headers['new-api-user'] = String(account.userId || '');
+    Object.assign(headers, newApiAuthHeaders(account));
   } else if (panelType !== 'public') {
     if (account.authType === 'bearer') headers.authorization = `Bearer ${token}`;
     if (account.authType === 'cookie') headers.cookie = token;

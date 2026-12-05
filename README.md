@@ -1,17 +1,25 @@
 # Checkin Hub · Cloudflare 免费版适配
 
-本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.0.0-cf.1`。
+本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.0.1-cf.1`。
 
 - 原项目：https://github.com/fox988r/checkin-hub
 - 基线提交：`1c5f9549abadbf4e37caa527f75549d23f57b58e`
 - 上游说明完整保存在 `UPSTREAM_README.md`。
 - 不包含此前独立实现的 APIHub 程序、页面、存储或管理 Token 方案。
 
+## 本次更新：1.0.1-cf.1 / 扩展 1.0.3
+
+- 扩展支持网页保存的 `user.token`、`user.access_token` 与独立登录 access token；先验证账号接口，再将有效凭据导入。
+- 服务端验证、加密保存、余额查询与签到支持 Cookie / Bearer，并兼容历史 Cookie 账号。
+- 精确匹配 `anyrouter.top` 使用 `/api/user/sign_in`；其他 New API 站点保持 `/api/user/checkin`，不尝试第二次 POST 回退。
+- 需要同时更新云端程序和扩展。`/health` 的 `version` 应为 `1.0.1-cf.1`；本地扩展需在扩展管理页重新加载至 `1.0.3`。
+- access token 过期后需重新登录并导入；站点返回验证网页仍可能阻止云端查询或签到。
+
 ## 免费方案与保留功能
 
 使用 Cloudflare **Workers Free + SQLite Durable Objects + Static Assets + Cron Triggers**。配置文件会创建数据库绑定和定时任务，不需要购买 VPS、开通 Containers、KV、D1 或 R2。
 
-保留原项目的站点面板、账号编辑、同站点多账号、标签轮询、余额查询、手动/每日签到、日志、浏览器扩展导入、模型与价格、降价提醒、原有统一网关和调用统计。保留原页面布局与配色，只修改 Cloudflare 相关提示。
+保留原项目的站点面板、账号编辑、同站点多账号、标签轮询、余额查询、手动/每日签到、日志、浏览器扩展导入、模型与价格、降价提醒、原有统一网关和调用统计。保留原页面布局与配色，补充 Cloudflare 提示与 Cookie / Bearer 登录方式选择。
 
 平台限制：免费 Workers 不运行原项目的服务器 Chromium/VNC，因此服务器浏览器登录与服务器浏览器续期不可用。**本地浏览器扩展导入仍然保留**。普通 HTTP 续期是否成功取决于目标站点；Cloudflare IP 风控、交互验证码、登录态过期等不能保证自动解决。
 

@@ -14,9 +14,9 @@ const fixture = {
   checkin: { status: 200, data: { success: true } }
 };
 
-function makeProbe(fetch, storage = {}) {
+function makeProbe(fetch, storage = {}, origin = fixture.origin) {
   return vm.runInNewContext(`${probeSource}\nprobeInPage;`, {
-    location: { origin: fixture.origin }, document: { title: fixture.title },
+    location: { origin }, document: { title: fixture.title },
     localStorage: storage.localStorage || emptyStorage, sessionStorage: storage.sessionStorage || emptyStorage,
     fetch, AbortController, Date, setTimeout, clearTimeout
   });
@@ -24,13 +24,13 @@ function makeProbe(fetch, storage = {}) {
 function response(data, status = 200) { return { status, text: async () => JSON.stringify(data) }; }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-async function makePopup({ inject, query, timerCap = 35 } = {}) {
+async function makePopup({ inject, query, fetch, cookies, timerCap = 35 } = {}) {
   const nodes = new Map();
   const node = selector => {
     if (!nodes.has(selector)) nodes.set(selector, { value: '', textContent: '', innerHTML: '', disabled: false, open: false });
     return nodes.get(selector);
   };
-  const calls = { tabs: 0, injections: 0 };
+  const calls = { tabs: 0, injections: 0, cookies: 0, stored: [] };
   const controls = { ids: [], picks: [] };
   const querySelectorAll = selector => {
     const html = node('#results').innerHTML;
@@ -51,8 +51,9 @@ async function makePopup({ inject, query, timerCap = 35 } = {}) {
       runtime: {},
       storage: { local: {
         get(_keys, callback) { callback({ hubUrl: 'https://hub.example', importToken: 'fixture-import-token' }); },
-        set(_settings, callback) { callback(); }
+        set(settings, callback) { calls.stored.push(settings); callback(); }
       } },
+      cookies: { getAll(_filter, callback) { calls.cookies++; callback(cookies || []); } },
       tabs: { query(filter, callback) {
         calls.tabs++;
         if (query) query(filter, callback);
@@ -64,12 +65,12 @@ async function makePopup({ inject, query, timerCap = 35 } = {}) {
         else callback([{ result: fixture }]);
       } }
     },
-    dedupeOrigins, detectSite, describeSite, URL, Promise,
+    dedupeOrigins, detectSite, describeSite, URL, Promise, AbortController, fetch, confirm: () => true,
     // Accelerate timeout fixtures; no real browser is launched by these tests.
     setTimeout: (callback, ms) => setTimeout(callback, Math.min(ms, timerCap)),
     clearTimeout
   };
-  const code = source.replace(/^import[^\n]*\n/gm, '') + '\n;globalThis.scanTest = { runScan, getResults: () => [...scanResults.values()] };';
+  const code = source.replace(/^import[^\n]*\n/gm, '') + '\n;globalThis.scanTest = { runScan, importSelected, getResults: () => [...scanResults.values()] };';
   vm.runInNewContext(code, context);
   await settle();
   return { ...context.scanTest, node, calls, controls };
@@ -269,5 +270,170 @@ test('unauthorized account shows the actual reason and permits explicit user ID 
   assert.equal(popup.node('#importBtn').disabled, true);
   popup.controls.picks[0].checked = true;
   popup.controls.picks[0].onchange();
+  assert.equal(popup.node('#importBtn').disabled, false);
+});
+
+function fixtureStorage(entries) {
+  return { length: entries.length, key: index => entries[index][0], getItem: key => entries.find(entry => entry[0] === key)?.[1] };
+}
+
+test('One API user.token is validated with Bearer and retained only after successful self', async () => {
+  const token = 'fixture-login-access-token';
+  const calls = [];
+  const probe = makeProbe(async (path, options) => {
+    calls.push({ path, ...options });
+    if (path === '/api/status') return response(fixture.status.data);
+    if (path === '/api/user/self') return options.headers.authorization === `Bearer ${token}` && options.headers['new-api-user'] === '42'
+      ? response(fixture.self.data) : response({ success: false, message: 'Unauthorized, invalid access token' }, 401);
+    return response({ success: true });
+  }, { localStorage: fixtureStorage([['user', JSON.stringify({ id: 42, token })]]) });
+  const result = await probe('https://hub.example');
+  assert.equal(detectSite(result).loggedIn, true);
+  assert.equal(result.authType, 'bearer');
+  assert.equal(result.authCredential, token);
+  assert.equal(calls.filter(call => call.path === '/api/user/self').length, 2);
+  assert.equal(calls[0].headers.authorization, undefined);
+  assert.equal(calls.at(-1).headers.authorization, `Bearer ${token}`);
+  assert.equal(calls.at(-1).headers['new-api-user'], '42');
+  assert.ok(calls.every(call => call.method === 'GET' && call.redirect === 'error'));
+});
+
+test('session access_token is supported and unvalidated/model keys never become import credentials', async () => {
+  const token = 'fixture-session-login';
+  const attempted = [];
+  const storage = { sessionStorage: fixtureStorage([['uid', '42'], ['access_token', token], ['api_key', 'sk-fixture-key'], ['refresh_token', 'fixture-refresh'], ['token', 'sk-fixture-key']]) };
+  const probe = makeProbe(async (path, options) => {
+    if (path === '/api/status') return response(fixture.status.data);
+    if (path === '/api/user/self') {
+      attempted.push(options.headers.authorization || 'cookie');
+      return response({ success: false, message: 'invalid access token' }, 401);
+    }
+    return response({}, 404);
+  }, storage);
+  const result = await probe('https://hub.example');
+  assert.deepEqual(attempted, ['cookie', `Bearer ${token}`]);
+  assert.equal(result.authCredential, '');
+  assert.equal(detectSite(result).importable, false);
+});
+
+test('working Cookie login takes priority over a stale stored access token', async () => {
+  const headers = [];
+  const probe = makeProbe(async (path, options) => {
+    headers.push(options.headers);
+    if (path === '/api/status') return response(fixture.status.data);
+    if (path === '/api/user/self') return response(fixture.self.data);
+    return response({ success: true });
+  }, { localStorage: fixtureStorage([['user', JSON.stringify({ id: 42, access_token: 'stale-fixture-token' })]]) });
+  const result = await probe('https://hub.example');
+  assert.equal(result.authType, 'cookie');
+  assert.equal(result.authCredential, '');
+  assert.ok(headers.every(header => !header.authorization));
+});
+
+test('AnyRouter scan only GETs sign_in and does not trigger a real check-in', async () => {
+  const paths = [];
+  const probe = makeProbe(async (path, options) => {
+    assert.equal(options.method, 'GET');
+    paths.push(path);
+    if (path === '/api/status') return response(fixture.status.data);
+    if (path === '/api/user/self') return response(fixture.self.data);
+    return response({}, 405);
+  }, {}, 'https://anyrouter.top');
+  await probe('https://hub.example');
+  assert.deepEqual(paths, ['/api/status', '/api/user/self', '/api/user/sign_in']);
+});
+
+test('Bearer import sends validated token only to configured hub without reading Cookie or persisting token', async () => {
+  const token = 'fixture-validated-login-token';
+  const requests = [];
+  const popup = await makePopup({
+    inject(_request, callback) { callback([{ result: { ...fixture, authType: 'bearer', authCredential: token } }]); },
+    async fetch(url, options) {
+      requests.push({ url, ...options });
+      return { status: 200, json: async () => url.includes('/check?') ? { exists: false } : { result: 'created' } };
+    }
+  });
+  await popup.runScan('current');
+  assert.ok(!popup.node('#results').innerHTML.includes(token));
+  await popup.importSelected();
+  assert.equal(popup.calls.cookies, 0);
+  assert.equal(popup.calls.stored.length, 0);
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every(request => request.url.startsWith('https://hub.example/')));
+  assert.ok(requests.every(request => request.redirect === 'error'));
+  const payload = JSON.parse(requests[1].body);
+  assert.equal(payload.authType, 'bearer');
+  assert.equal(payload.credential, token);
+  assert.equal(payload.userId, '42');
+  assert.equal(requests[1].headers.authorization, 'Bearer fixture-import-token');
+  assert.equal(popup.getResults().length, 0);
+});
+
+test('Cookie import still reads browser cookies only when user starts import', async () => {
+  let imported;
+  const popup = await makePopup({
+    cookies: [{ name: 'session', value: 'fixture-cookie' }],
+    async fetch(url, options) {
+      if (options.body) imported = JSON.parse(options.body);
+      return { status: 200, json: async () => url.includes('/check?') ? { exists: false } : { result: 'created' } };
+    }
+  });
+  await popup.runScan('current');
+  assert.equal(popup.calls.cookies, 0);
+  await popup.importSelected();
+  assert.equal(popup.calls.cookies, 1);
+  assert.equal(imported.authType, 'cookie');
+  assert.equal(imported.credential, 'session=fixture-cookie');
+});
+
+test('corrected user ID is revalidated with stored Bearer before import', async () => {
+  let imported, attempts = 0;
+  const popup = await makePopup({
+    inject(request, callback) {
+      attempts++;
+      if (attempts === 1) callback([{ result: { ...fixture, userId: '', candidates: [], self: { status: 401, data: { message: '缺少 New-Api-User' } } } }]);
+      else {
+        assert.equal(request.args[1].userId, '42');
+        callback([{ result: { ...fixture, authType: 'bearer', authCredential: 'fixture-corrected-token' } }]);
+      }
+    },
+    async fetch(url, options) {
+      if (options.body) imported = JSON.parse(options.body);
+      return { status: 200, json: async () => url.includes('/check?') ? { exists: false } : { result: 'created' } };
+    }
+  });
+  await popup.runScan('current');
+  popup.controls.ids[0].value = '42';
+  popup.controls.ids[0].oninput();
+  popup.controls.picks[0].checked = true;
+  popup.controls.picks[0].onchange();
+  await popup.importSelected();
+  assert.equal(attempts, 2);
+  assert.equal(imported.authType, 'bearer');
+  assert.equal(imported.credential, 'fixture-corrected-token');
+  assert.equal(popup.calls.cookies, 0);
+});
+
+test('manual user ID is tried before stale storage user IDs', async () => {
+  const ids = [];
+  const probe = makeProbe(async (path, options) => {
+    if (path === '/api/status') return response(fixture.status.data);
+    if (path === '/api/user/self') { ids.push(options.headers['new-api-user']); return response(fixture.self.data); }
+    return response({ success: true });
+  }, { localStorage: fixtureStorage([['user', JSON.stringify({ id: 11 })]]) });
+  await probe('https://hub.example', { userId: '42' });
+  assert.deepEqual(ids, ['42']);
+});
+
+test('import timeout includes response body and restores controls without leaking credentials', async () => {
+  let signal;
+  const popup = await makePopup({ async fetch(_url, options) {
+    signal = options.signal;
+    return { status: 200, json: () => new Promise(() => {}) };
+  } });
+  await popup.runScan('current');
+  await popup.importSelected();
+  assert.match(popup.node('#importStatus').textContent, /积分台请求超时/);
+  assert.equal(signal.aborted, true);
   assert.equal(popup.node('#importBtn').disabled, false);
 });

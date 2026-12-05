@@ -36,8 +36,8 @@ async function saveSettings() {
   return { hubUrl, importToken };
 }
 
-// ---- 页面内探测：在目标站点上下文执行，同源 fetch 自动携带 Cookie（含 httpOnly），
-// Cookie 内容不会进入本扩展代码，也绝不打印到 console。 ----
+// 同源只读探测：先使用 Cookie，再尝试页面保存的登录 access token。
+// 仅验证通过的令牌返回扩展内存；不写入扩展存储、DOM 或日志。
 function probeInPage(hubOrigin, limits = {}) {
   const NUMERIC = /^\d{1,20}$/;
   if (location.origin === hubOrigin) return { isHub: true, origin: location.origin };
@@ -81,6 +81,28 @@ function probeInPage(hubOrigin, limits = {}) {
     scan(entries?.sessionStorage);
     return found.slice(0, 5);
   };
+  const tokensFromStorage = entries => {
+    const found = [];
+    const push = value => {
+      if (typeof value !== 'string') return;
+      const token = value.trim().replace(/^Bearer\s+/i, '');
+      // 排除模型 API Key；不扫描任意字符串或 refresh token。
+      if (token.length >= 8 && token.length <= 8192 && !/[\s\x00-\x1f\x7f]/.test(token) && !/^sk-/i.test(token) && !found.includes(token)) found.push(token);
+    };
+    for (const [key, value] of [...(entries.localStorage || []), ...(entries.sessionStorage || [])]) {
+      if (typeof value !== 'string') continue;
+      if (/^(?:access[_-]?token|auth[_-]?token|authorization|token)$/i.test(key)) {
+        try { push(JSON.parse(value)); } catch { push(value); }
+      }
+      if (/^(?:user|userInfo|user_info|account|auth)$/i.test(key)) {
+        try {
+          const user = JSON.parse(value);
+          for (const field of ['access_token', 'accessToken', 'token', 'authorization']) push(user?.[field]);
+        } catch {}
+      }
+    }
+    return found.slice(0, 3);
+  };
   const getJSON = async (path, headers = {}) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
@@ -91,7 +113,7 @@ function probeInPage(hubOrigin, limits = {}) {
     let timer;
     try {
       const request = (async () => {
-        const response = await fetch(path, { method: 'GET', headers: { accept: 'application/json, text/plain, */*', ...headers }, credentials: 'include', cache: 'no-store', signal: controller.signal });
+        const response = await fetch(path, { method: 'GET', headers: { accept: 'application/json, text/plain, */*', ...headers }, credentials: 'include', redirect: 'error', cache: 'no-store', signal: controller.signal });
         const text = await response.text();
         try { return { status: response.status, data: JSON.parse(text) }; }
         catch {
@@ -154,24 +176,36 @@ function probeInPage(hubOrigin, limits = {}) {
   };
   return (async () => {
     const status = await getJSON('/api/status');
-    const candidates = candidatesFromStorage(storageEntries());
-    const userId = candidates[0] || '';
-    let self = await getJSON('/api/user/self', userId ? { 'new-api-user': userId } : {});
+    const entries = storageEntries();
+    const candidates = candidatesFromStorage(entries);
+    if (NUMERIC.test(String(limits.userId || ''))) candidates.unshift(String(limits.userId));
+    const tokens = tokensFromStorage(entries);
+    let self;
+    let authType = 'cookie';
+    let authCredential = '';
+    let authHeaders = {};
     const hasUser = result => result.status === 200 && result.data?.success !== false && result.data?.ok !== false
       && result.data?.data && typeof result.data.data === 'object'
       && ['id', 'quota', 'username'].some(key => result.data.data[key] !== undefined);
-    if (hasUser(self) && NUMERIC.test(String(self.data.data.id ?? ''))) {
-      candidates.unshift(String(self.data.data.id));
-    } else if (!hasUser(self) && self.responseType !== 'html' && candidates.length > 1) {
-      for (const candidate of candidates.slice(1)) {
+    probeAuth: for (const candidate of candidates.length ? [...candidates] : ['']) {
+      for (const token of ['', ...tokens]) {
         if (Date.now() >= deadline) break;
-        const retry = await getJSON('/api/user/self', { 'new-api-user': candidate });
-        self = retry;
-        if (hasUser(retry)) { candidates.unshift(candidate); break; }
-        if (retry.responseType === 'html') break;
+        const headers = { ...(candidate ? { 'new-api-user': candidate } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) };
+        self = await getJSON('/api/user/self', headers);
+        if (hasUser(self)) {
+          const verifiedId = NUMERIC.test(String(self.data.data.id ?? '')) ? String(self.data.data.id) : candidate;
+          if (verifiedId) candidates.unshift(verifiedId);
+          authType = token ? 'bearer' : 'cookie';
+          authCredential = token;
+          authHeaders = { ...headers, ...(verifiedId ? { 'new-api-user': verifiedId } : {}) };
+          break probeAuth;
+        }
+        if (self.responseType === 'html') break probeAuth;
       }
     }
-    const checkin = await getJSON('/api/user/checkin');
+    self ||= { status: 0, data: null, error: '整站扫描达到时间上限' };
+    const checkinPath = /^https?:\/\/anyrouter\.top(?::\d+)?$/i.test(location.origin) ? '/api/user/sign_in' : '/api/user/checkin';
+    const checkin = await getJSON(checkinPath, authHeaders);
     // 未识别面板时做通用发现：只读 GET，绝不 POST/PUT/PATCH。
     const looksPanel = status.status === 200 && status.data?.data && typeof status.data.data === 'object'
       && ['system_name', 'version', 'start_time', 'quota_per_unit'].some(key => key in status.data.data);
@@ -183,7 +217,7 @@ function probeInPage(hubOrigin, limits = {}) {
     return {
       origin: location.origin,
       title: String(document.title || '').slice(0, 80),
-      status, self, checkin,
+      status, self, checkin, authType, authCredential,
       userId: candidates[0] || '',
       candidates,
       discovery,
@@ -193,17 +227,17 @@ function probeInPage(hubOrigin, limits = {}) {
   })();
 }
 
-async function probeTab(tab, hubUrl) {
+async function probeTab(tab, hubUrl, userId = '') {
   try {
     const [injection] = await withTimeout(callApi(chrome.scripting.executeScript.bind(chrome.scripting), {
       target: { tabId: tab.tabId ?? tab.id },
       func: probeInPage,
-      args: [hubUrl ? new URL(hubUrl).origin : '']
+      args: [hubUrl ? new URL(hubUrl).origin : '', { userId }]
     }), 20000, '扫描超时（20 秒）：页面通信未结束，请先刷新目标网页并确认已登录后重试');
     const probe = injection?.result ?? injection;
     if (!probe) return { origin: tab.origin, error: '无法读取页面（可能被浏览器限制）', status: 'error' };
     if (probe.isHub) return null;
-    const site = { ...detectSite(probe), candidates: probe.candidates || [] };
+    const site = { ...detectSite(probe), tabId: tab.tabId ?? tab.id, candidates: probe.candidates || [], authType: probe.authType === 'bearer' ? 'bearer' : 'cookie', authCredential: probe.authType === 'bearer' ? probe.authCredential || '' : '' };
     if (site.status === 'unsupported' && (probe.timedOut || probe.errors?.length)) {
       site.status = 'error';
       site.error = probe.timedOut ? '扫描超时：站点接口未及时响应，请刷新网页后重试' : probe.errors[0];
@@ -300,12 +334,17 @@ function escapeHtml(value = '') {
 }
 
 async function hubFetch(path, options = {}) {
-  const response = await fetch(`${settings.hubUrl}${path}`, {
-    ...options,
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${settings.importToken}`, ...(options.headers || {}) }
-  });
-  const data = await response.json().catch(() => ({}));
-  return { status: response.status, data };
+  const controller = new AbortController();
+  try {
+    return await withTimeout((async () => {
+      const response = await fetch(`${settings.hubUrl}${path}`, {
+        ...options, redirect: 'error', signal: controller.signal,
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${settings.importToken}`, ...(options.headers || {}) }
+      });
+      const data = await response.json().catch(() => ({}));
+      return { status: response.status, data };
+    })(), 30000, '积分台请求超时，请查看导入记录后重试');
+  } finally { controller.abort(); }
 }
 
 async function importSelected() {
@@ -321,12 +360,22 @@ async function importSelected() {
         $('#importStatus').textContent = `已跳过 ${origin}`;
         continue;
       }
-      const cookies = await callApi(chrome.cookies.getAll.bind(chrome.cookies), { url: origin });
-      const credential = (cookies || []).map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
-      if (!credential) throw new Error('未读取到该站点的 Cookie（可能已被站点清除）');
+      if (['missing-user-id', 'unauthenticated'].includes(site.status)) {
+        const verified = await probeTab(site, settings.hubUrl, site.userId);
+        if (verified?.origin !== origin) throw new Error('目标标签页已切换站点，请重新扫描');
+        if (!verified?.loggedIn) throw new Error(verified?.error || '更正用户 ID 后仍无法验证登录，请刷新目标网页再扫描');
+        Object.assign(site, verified);
+      }
+      const authType = site.authType === 'bearer' ? 'bearer' : 'cookie';
+      let credential = site.authCredential || '';
+      if (authType === 'cookie') {
+        const cookies = await withTimeout(callApi(chrome.cookies.getAll.bind(chrome.cookies), { url: origin }), 5000, '读取登录 Cookie 超时，请重新扫描');
+        credential = (cookies || []).map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
+      }
+      if (!credential) throw new Error('未读取到可用的登录凭据，请刷新目标网页并重新扫描');
       const response = await hubFetch('/api/import/account', {
         method: 'POST',
-        body: JSON.stringify({ name: site.name, baseUrl: origin, panelType: site.panelType, userId: site.userId, credential, detectedBalance: site.balance, checkinSupported: site.checkinSupported })
+        body: JSON.stringify({ name: site.name, baseUrl: origin, panelType: site.panelType, userId: site.userId, authType, credential, detectedBalance: site.balance, checkinSupported: site.checkinSupported })
       });
       if (response.status !== 200) throw new Error(response.data.error || `导入失败 HTTP ${response.status}`);
       const label = response.data.result === 'created' ? '已加入' : '已更新登录态';

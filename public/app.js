@@ -278,13 +278,19 @@ $('#add').onclick = () => { const form = $('#accountForm'); form.reset(); form.e
 $('#cancel').onclick = () => $('#editor').close();
 function toggleFields() { const custom = $('#panelType').value === 'generic'; $('#simpleFields').classList.toggle('hidden', custom); $('#advancedFields').classList.toggle('hidden', !custom); }
 $('#panelType').onchange = toggleFields;
+function accountFormValues(values) {
+  const result = { ...values };
+  if (result.panelType === 'generic') result.credential = result.genericCredential;
+  else result.authType = result.newapiAuthType === 'bearer' ? 'bearer' : 'cookie';
+  delete result.genericCredential;
+  delete result.newapiAuthType;
+  return result;
+}
 $('#accountForm').onsubmit = async event => {
   event.preventDefault();
   const button = $('#accountSaveButton');
   $('#accountSaveError').textContent = '';
-  const values = Object.fromEntries(new FormData(event.target));
-  if (values.panelType === 'generic') values.credential = values.genericCredential;
-  delete values.genericCredential;
+  const values = accountFormValues(Object.fromEntries(new FormData(event.target)));
   button.disabled = true; button.textContent = '正在保存…';
   try {
     await api('/api/accounts', { method: 'POST', body: JSON.stringify(values) });
@@ -293,7 +299,7 @@ $('#accountForm').onsubmit = async event => {
   finally { button.disabled = false; button.textContent = '保存'; }
 };
 
-window.edit = id => { const account = accounts.find(x => x.id === id), form = $('#accountForm'); form.reset(); $('#accountSaveError').textContent = ''; Object.entries(account).forEach(([key, value]) => { if (form.elements[key]) form.elements[key].value = value ?? ''; }); toggleFields(); $('#editor').showModal(); };
+window.edit = id => { const account = accounts.find(x => x.id === id), form = $('#accountForm'); form.reset(); $('#accountSaveError').textContent = ''; Object.entries(account).forEach(([key, value]) => { if (form.elements[key]) form.elements[key].value = value ?? ''; }); form.elements.newapiAuthType.value = account.authType === 'bearer' ? 'bearer' : 'cookie'; toggleFields(); $('#editor').showModal(); };
 window.run = async (id, action) => { try { await api(`/api/accounts/${id}/${action}`, { method: 'POST' }); } catch (error) { alert(error.message); } load(); };
 window.openServerBrowser = async id => {
   const browserWindow = window.open('about:blank', 'sitePointsServerBrowser');

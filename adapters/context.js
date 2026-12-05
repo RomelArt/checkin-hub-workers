@@ -1,5 +1,5 @@
 import { decrypt, encrypt } from '../src/store.js';
-import { safeUrl } from '../src/runner.js';
+import { newApiAuthType, safeUrl } from '../src/runner.js';
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -11,7 +11,7 @@ export function createAdapterContext(account, { dryRun = false, storageHints = n
     baseUrl: account.baseUrl,
     userId: account.userId || '',
     credential: decrypt(account.credential || ''),
-    authType: account.authType || 'cookie',
+    authType: ['newapi', 'auto'].includes(account.panelType) || ['new-api', 'one-api'].includes(account.adapterId) ? newApiAuthType(account) : account.authType || 'cookie',
     headerName: account.headerName || '',
     dryRun: Boolean(dryRun),
     storageHints,

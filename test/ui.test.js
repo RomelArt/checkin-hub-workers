@@ -1,6 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
+
+test('account form uses the visible panel authentication and preserves blank credentials', () => {
+  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function accountFormValues(');
+  const end = source.indexOf("\n$('#accountForm').onsubmit", start);
+  const convert = vm.runInNewContext(`${source.slice(start, end)}\naccountFormValues;`);
+  const cookie = convert({ panelType: 'auto', authType: 'bearer', newapiAuthType: 'cookie', credential: '', genericCredential: 'hidden-token' });
+  assert.equal(cookie.authType, 'cookie');
+  assert.equal(cookie.credential, '');
+  assert.equal('genericCredential' in cookie, false);
+  assert.equal('newapiAuthType' in cookie, false);
+  const bearer = convert({ panelType: 'newapi', authType: 'cookie', newapiAuthType: 'bearer', credential: 'login-token', genericCredential: 'hidden-cookie' });
+  assert.equal(bearer.authType, 'bearer');
+  assert.equal(bearer.credential, 'login-token');
+  const generic = convert({ panelType: 'generic', authType: 'header', newapiAuthType: 'cookie', credential: 'hidden-cookie', genericCredential: 'custom-token' });
+  assert.equal(generic.authType, 'header');
+  assert.equal(generic.credential, 'custom-token');
+});
 
 test('add-site action clears the previous edit id', () => {
   const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');

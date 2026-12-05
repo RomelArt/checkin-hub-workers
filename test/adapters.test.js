@@ -16,8 +16,16 @@ const upstream = new Map(Object.entries({
 }));
 
 const realFetch = globalThis.fetch;
+let requiredAuth = null;
 globalThis.fetch = async (input, init = {}) => {
   const pathname = new URL(String(input instanceof Request ? input.url : input)).pathname;
+  if (requiredAuth && pathname.startsWith('/api/user/')) {
+    const headers = new Headers(init.headers);
+    const allowed = headers.get('new-api-user') === '42' && (requiredAuth.type === 'bearer'
+      ? headers.get('authorization') === `Bearer ${requiredAuth.credential}` && !headers.has('cookie')
+      : headers.get('cookie') === requiredAuth.credential && !headers.has('authorization'));
+    if (!allowed) return new Response(JSON.stringify({ success: false, message: 'Invalid authentication headers' }), { status: 401 });
+  }
   const hit = upstream.get(pathname) || { status: 404, body: { message: 'Not Found' } };
   return { ok: hit.status < 400, status: hit.status, headers: new Headers({ 'content-type': 'application/json' }), text: async () => JSON.stringify(hit.body) };
 };
@@ -93,6 +101,39 @@ test('generic-json adapter reads configured fields over the context', async () =
   assert.equal(balance.rawBalance, 120);
   const checkin = await genericJson.checkin(context, { checkinPath: '/api/checkin', checkinMethod: 'POST' });
   assert.deepEqual(checkin, { status: 'ok', message: '签到成功' });
+});
+
+test('legacy New API forms mislabeled session Cookies as bearer without breaking existing accounts', async () => {
+  requiredAuth = { type: 'cookie', credential: 'session=legacy-hidden-bearer-cookie' };
+  mutateStore(db => db.accounts.push({ id: 'legacy-mislabeled', name: '旧表单 Cookie', baseUrl: 'https://example.com', panelType: 'newapi', userId: '42', authType: 'bearer', credential: encrypt(requiredAuth.credential), tags: [], enabled: true }));
+  try {
+    const poll = await runAccount('legacy-mislabeled', 'poll');
+    assert.equal(poll.lastStatus, 'ok', poll.lastError);
+    const checked = await runAccount('legacy-mislabeled', 'checkin');
+    assert.equal(checked.lastCheckinStatus, 'ok', checked.lastError);
+  } finally { requiredAuth = null; }
+});
+
+test('New API Bearer credentials preserve JWT and base64 padding and explicit verified modes', async () => {
+  try {
+    for (const [index, credential] of ['eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.c2lnbmF0dXJl==', 'ZmFrZS1iYXNlNjQ=', 'session=opaque-verified-access-token'].entries()) {
+      requiredAuth = { type: 'bearer', credential };
+      const account = { baseUrl: 'https://example.com', userId: '42', authType: 'bearer', authTypeVerified: index === 2, credential: encrypt(credential), currency: 'auto' };
+      const result = await newApi.run(createAdapterContext(account), account, 'checkin');
+      assert.equal(result.checkin.status, 'ok');
+      assert.equal(result.rawBalance, 1000000);
+    }
+  } finally { requiredAuth = null; }
+});
+
+test('New API context balance and check-in include Bearer and the user ID', async () => {
+  requiredAuth = { type: 'bearer', credential: 'fixture-context-bearer-token' };
+  const context = createAdapterContext({ baseUrl: 'https://example.com', userId: '42', authType: 'bearer', credential: encrypt(requiredAuth.credential) });
+  try {
+    assert.equal((await newApi.getUser(context)).id, 42);
+    assert.equal((await newApi.getBalance(context, { currency: 'auto' })).rawBalance, 1000000);
+    assert.equal((await newApi.checkin(context)).status, 'ok');
+  } finally { requiredAuth = null; }
 });
 
 after(() => { globalThis.fetch = realFetch; });

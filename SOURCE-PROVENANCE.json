@@ -1,7 +1,8 @@
 {
   "source": "https://github.com/fox988r/checkin-hub",
   "commit": "1c5f9549abadbf4e37caa527f75549d23f57b58e",
-  "portVersion": "1.0.0-cf.1",
+  "portVersion": "1.0.1-cf.1",
+  "extensionVersion": "1.0.3",
   "verificationDate": "2026-12-05",
   "timeZone": "Asia/Shanghai",
   "unchangedOriginalFiles": [
@@ -10,31 +11,24 @@
     ".gitattributes",
     "Dockerfile",
     "adapters/README.md",
-    "adapters/context.js",
     "adapters/declarative.js",
     "adapters/declarative/example-site.json.example",
     "adapters/discovery.js",
     "adapters/examples/template.js",
     "adapters/failures.js",
     "adapters/generic-json.js",
-    "adapters/new-api.js",
     "adapters/one-api.js",
     "browser-extension/popup.css",
     "browser-extension/popup.html",
     "notifiers/webhook.js",
-    "public/app.js",
     "public/invites.html",
     "public/invites.js",
     "public/style.css",
-    "src/browserImport.js",
     "src/price-alerts.js",
-    "src/runner.js",
     "src/session.js",
     "src/stats.js",
     "start-container.sh",
     "test/adapterRegistry.test.js",
-    "test/adapters.test.js",
-    "test/browserImport.test.js",
     "test/declarative.test.js",
     "test/discovery.test.js",
     "test/gateway.test.js",
@@ -42,12 +36,13 @@
     "test/price-alerts.test.js",
     "test/runner.test.js",
     "test/session.test.js",
-    "test/stats.test.js",
-    "test/ui.test.js"
+    "test/stats.test.js"
   ],
   "modifiedOriginalFiles": [
     ".gitignore",
     "README.md",
+    "adapters/context.js",
+    "adapters/new-api.js",
     "adapters/registry.js",
     "browser-extension/README.md",
     "browser-extension/detector.js",
@@ -56,12 +51,18 @@
     "notifiers/registry.js",
     "package-lock.json",
     "package.json",
+    "public/app.js",
     "public/index.html",
     "src/browser.js",
+    "src/browserImport.js",
     "src/gateway.js",
+    "src/runner.js",
     "src/server.js",
     "src/store.js",
-    "test/detector.test.js"
+    "test/adapters.test.js",
+    "test/browserImport.test.js",
+    "test/detector.test.js",
+    "test/ui.test.js"
   ],
   "addedFiles": [
     ".dev.vars.example",
@@ -73,15 +74,35 @@
     "cf/scheduler.js",
     "cf/worker.js",
     "scripts/prepare.mjs",
+    "src/newApiProtocol.js",
+    "src/version.js",
+    "test/accountAuth.test.js",
     "test/extensionScan.test.js",
+    "test/newApiProtocol.test.js",
     "wrangler.jsonc",
     "部署到Cloudflare.cmd",
     "验证记录.md"
   ],
-  "byteIdenticalFrontend": {
-    "public/app.js": "883d2632e18e265d21fafbaf139cd467ba351f51150eb087a0f0394a1ca8d511",
-    "public/style.css": "b91354e6acf076078677fdba9cc85449f82f7d884a2ec999e2e22a6f4fee68d9",
-    "public/invites.html": "e63806a256363d5c97e039c253159b1bda327f3ef8e1817b48046d5b495fe0b1",
-    "public/invites.js": "0dd587ec6ac8b14899b1df7fc642458d9dae0587fda13e2544163d120d2f38e6"
+  "frontendFiles": {
+    "public/app.js": {
+      "sha256": "7a9cd57d1b8122ade2f58e7b55081eeec498ad1389739590ed9a205644434753",
+      "identicalToUpstream": false
+    },
+    "public/style.css": {
+      "sha256": "b91354e6acf076078677fdba9cc85449f82f7d884a2ec999e2e22a6f4fee68d9",
+      "identicalToUpstream": true
+    },
+    "public/invites.html": {
+      "sha256": "e63806a256363d5c97e039c253159b1bda327f3ef8e1817b48046d5b495fe0b1",
+      "identicalToUpstream": true
+    },
+    "public/invites.js": {
+      "sha256": "0dd587ec6ac8b14899b1df7fc642458d9dae0587fda13e2544163d120d2f38e6",
+      "identicalToUpstream": true
+    },
+    "public/index.html": {
+      "sha256": "134cc67a59e98358a604a0d2e3a77937f4364226a9c3a299f127977dc94d595d",
+      "identicalToUpstream": false
+    }
   }
 }
