@@ -314,6 +314,7 @@ function renderResults() {
         ${badge(site)}
       </div>
       <p class="desc">${escapeHtml(describeSite(site))}</p>
+      ${site.loggedIn && site.userId ? `<p class="hint">账号 ID：${escapeHtml(site.userId)} · 同站不同账号分别保存</p>` : ''}
       ${site.authDiagnostics ? `<p class="hint">认证探测：仅 Cookie ${Number(site.authDiagnostics.cookieAttempts) || 0} 次 · 找到登录令牌 ${Number(site.authDiagnostics.storedTokens) || 0} 个 · Bearer ${Number(site.authDiagnostics.bearerAttempts) || 0} 次（同时携带浏览器 Cookie）</p>` : ''}
       ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">以目标网页 self 请求的 New-Api-User 为准。自动识别失败时，可在下面填写同一请求的 Authorization，再点验证。</p><label>网页登录 Authorization（可选）<input class="authorization-input" data-origin="${site.origin}" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer …；只填在此处，无需发到聊天"></label><button class="verify-auth" data-origin="${site.origin}" ${authBusy || scanBusy ? 'disabled' : ''}>验证网页登录</button><p class="hint">仅向当前站点验证，验证成功后再由你点击「加入积分台」。不会保存到扩展设置。</p>` : ''}
       ${site.error ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
@@ -414,18 +415,25 @@ async function importSelected() {
   for (const site of sites) {
     const origin = site.origin;
     try {
-      const check = await hubFetch(`/api/import/check?baseUrl=${encodeURIComponent(origin)}`);
+      // 导入时再次核对身份，避免扫描后切换账号，把新 Cookie 写进旧账号。
+      const wasVerified = site.loggedIn;
+      const previousUserId = String(site.userId || '').replace(/^0+(?=\d)/, '');
+      const verified = await probeTab(site, settings.hubUrl, site.userId, site.authType === 'bearer' ? site.authCredential || '' : '');
+      if (verified?.origin !== origin) throw new Error('目标标签页已切换站点，请重新扫描');
+      if (!verified?.loggedIn || !verified.importable) throw new Error(verified?.error || '当前账号登录验证失败，请刷新目标网页再扫描');
+      if (wasVerified && previousUserId !== String(verified.userId || '').replace(/^0+(?=\d)/, '')) {
+        throw new Error(`当前登录账号已变为 ID ${verified.userId}，请重新扫描后再导入`);
+      }
+      Object.assign(site, verified);
+      const check = await hubFetch(`/api/import/check?baseUrl=${encodeURIComponent(origin)}&userId=${encodeURIComponent(site.userId)}`);
       if (check.status === 401) throw new Error('导入 Token 无效或已吊销，请到积分台后台重新生成');
       if (check.status !== 200) throw new Error(check.data.error || `检查失败 HTTP ${check.status}`);
-      if (check.data.exists && !confirm(`${origin} 已在积分台（${check.data.name}）。\n是否覆盖它的登录态与用户 ID？`)) {
-        $('#importStatus').textContent = `已跳过 ${origin}`;
-        continue;
+      if (check.data.exists && String(check.data.userId || '').replace(/^0+(?=\d)/, '') !== String(site.userId).replace(/^0+(?=\d)/, '')) {
+        throw new Error('积分台尚未确认同站账号身份，请更新积分台服务后重试');
       }
-      if (['missing-user-id', 'unauthenticated'].includes(site.status)) {
-        const verified = await probeTab(site, settings.hubUrl, site.userId);
-        if (verified?.origin !== origin) throw new Error('目标标签页已切换站点，请重新扫描');
-        if (!verified?.loggedIn) throw new Error(verified?.error || '更正用户 ID 后仍无法验证登录，请刷新目标网页再扫描');
-        Object.assign(site, verified);
+      if (check.data.exists && !confirm(`${origin} 的账号 ID ${site.userId} 已在积分台（${check.data.name}）。\n是否更新该账号的登录态？`)) {
+        $('#importStatus').textContent = `已跳过 ${origin} 的账号 ID ${site.userId}`;
+        continue;
       }
       const authType = site.authType === 'bearer' ? 'bearer' : 'cookie';
       // Bearer 探测也使用 credentials:include；保留同一请求携带的会话/防护 Cookie。
@@ -440,7 +448,7 @@ async function importSelected() {
       if (response.status !== 200) throw new Error(response.data.error || `导入失败 HTTP ${response.status}`);
       const label = response.data.result === 'created' ? '已加入' : '已更新登录态';
       const balance = response.data.verification?.balance ? `，余额 ${response.data.verification.balance}` : '';
-      $('#importStatus').textContent = `${site.name} ${label}${balance}`;
+      $('#importStatus').textContent = `${site.name}（账号 ID ${site.userId}）${label}${balance}`;
       site.imported = true;
       scanResults.delete(origin);
     } catch (error) {

@@ -20,81 +20,136 @@
  .DS_Store
 --- a/README.md
 +++ b/README.md
-@@ -1,152 +1,192 @@
+@@ -1,152 +1,200 @@
 -# Checkin Hub
-+# Checkin Hub · Cloudflare 免费版适配
- 
+-
 -把散落在不同 AI/API 站点里的余额、签到和运行状态放到一个地方管理。
-+本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.0.2-cf.1`。
- 
+-
 -支持自动签到、余额查看、站点导入和多站点统一管理。
 -对于 New API / One API 类站点可以直接识别；其他站点可以通过 Adapter 接入。
+-
+----
+-
+-## 为什么做这个
+-
+-每天手动打开一堆中转站签到很烦，而且经常忘记哪个站还有余额、哪个站签到失败了。
+-
+-原项目（[chloemeadow0-code/api](https://github.com/chloemeadow0-code/api)）已经提供了基础的站点积分管理能力，我在它的基础上继续补了浏览器导入、站点适配和失败诊断，让它更适合长期挂着自己用。
+-
+-做完之后确实不再挨个开网站了。顺便开源。
+-
+-## 相比原版，我改了什么
+-
+-这个 fork 不是换个名字的搬运，主要改动都在"让更多站点能被管起来、出问题能看懂"这一层：
+-
+-### 浏览器一键导入
+-
+-不再要求手工复制一堆站点 Cookie 和用户 ID。对于支持的站点，浏览器扩展可以直接从已登录的页面识别站点信息，一键导入自己的 Hub。导入前服务端会先真实验证凭据，验证不过不入库。
+-
+-### Adapter 站点适配体系
+-
+-原版更多是固定的站点逻辑。现在把不同站点拆成独立的 Adapter：每个适配器自己知道怎么判断登录、读余额、识别签到状态、用什么鉴权。新支持一个站点 = 新增一个 adapter 文件 + 一份测试，不再往核心 runner 里堆 if/else。
+-
+-### 未知站点只读探测
+-
+-对没有适配器的网站可以做安全的只读探测（只发 GET/HEAD/OPTIONS），帮助判断它是否可能支持余额 / 签到接口。**不会对未知接口自动 POST 签到**——写操作只发给已确认的适配器端点。
+-
+-### 更清楚的失败原因
+-
+-签到或轮询失败时，明确归类为登录过期、接口变更、限流、已签到、网络错误、站点不支持等，卡片和日志直接显示具体原因，不再只显示一个模糊的"失败"。
+-
+-### 自动签到标签
+-
+-浏览器导入后，如果适配器确认站点支持签到，会自动给站点加上「自动签到」标签并加入轮询队列（可在后台关闭）。
+-
+-### 通知接口
+-
+-内置 webhook 通知（`NOTIFY_WEBHOOK_URL`）。只在连续签到失败、登录失效、适配器失效、余额明显变化时通知；正常签到成功不打扰。
+-
+-### 原来就有、继续保留的能力
+-
+-这些来自原项目，本 fork 全部保留并兼容：
+-
+-- 多站点余额查看与轮询
+-- 手动 / 定时签到
+-- 运行日志
+-- 模型价格对比与降价提醒
+-- 调用统计
+-- OpenAI 兼容统一网关（`/v1`，多站点自动切换）
+-- 凭据加密存储
+-
+-## 适合谁
+-
+-- 自己有多个 AI API / 中转站账号
+-- 不想每天挨个打开网站签到
+-- 想统一看余额和签到状态
+-- 愿意自己部署一个轻量服务
+-
+-## 快速开始
+-
+-### 本地运行
+-
+-需要 Node.js 20+。
++# Checkin Hub · Cloudflare 免费版适配
++
++本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.0.3-cf.1`。
++
 +- 原项目：https://github.com/fox988r/checkin-hub
 +- 基线提交：`1c5f9549abadbf4e37caa527f75549d23f57b58e`
 +- 上游说明完整保存在 `UPSTREAM_README.md`。
 +- 不包含此前独立实现的 APIHub 程序、页面、存储或管理 Token 方案。
- 
-----
-+## 本次更新：1.0.2-cf.1 / 扩展 1.0.5
- 
--## 为什么做这个
++
++## 本次更新：1.0.3-cf.1 / 扩展 1.0.6
++
++- 修复浏览器导入只按网站地址查重导致同站第二个账号覆盖第一个账号的问题。现在按站点地址和用户 ID 匹配：不同用户新增独立账号，相同用户只更新自己的登录态。
++- 导入前重新验证当前账号；New API / One API 服务端核对账号接口返回的用户 ID，身份不一致时拒绝保存。
++- 扩展和积分台账号卡片显示用户 ID，方便区分同名站点的两个账号。旧扩展的导入请求也由新服务端按用户 ID 隔离；建议重新加载扩展至 1.0.6，获得明确的同账号更新提示和导入前身份检查。
++- 切换网页登录账号后，关闭扩展弹窗并重新打开、扫描当前站点，再导入。已保存的另一个账号会保留，余额、凭据、签到和记录分别管理。
++- `/health` 应显示版本 `1.0.3-cf.1`。若之前已确认覆盖旧账号，需要重新登录那个账号并导入才能恢复，程序无法还原被覆盖的凭据。
++
++## 上次更新：1.0.2-cf.1 / 扩展 1.0.5
++
 +- 1.0.5 将浏览器 Bearer 请求实际携带的同站 Cookie/UA 一并导入，Cookie 加密保存。AnyRouter 已知 ESA 验证页只允许一次 GET 握手；签到前先做只读身份检查，POST 不自动重试。
 +- 1.0.4 增加自动识别失败后的「网页登录 Authorization」密码输入与单独验证，详见 browser-extension/README.md；真实 AnyRouter 的自动识别与云端签到仍需账号验证。
 +- 扩展支持网页保存的 `user.token`、`user.access_token` 与独立登录 access token；先验证账号接口，再将有效凭据导入。
 +- 服务端验证、加密保存、余额查询与签到支持 Cookie / Bearer，并兼容历史 Cookie 账号。
 +- 精确匹配 `anyrouter.top` 使用 `/api/user/sign_in`；其他 New API 站点保持 `/api/user/checkin`，不尝试第二次 POST 回退。
-+- 云端须更新到本版；已安装扩展 1.0.4 的用户也可重试 Bearer 导入，服务端会建立已知验证页所需 Cookie。扩展 1.0.5 额外同步浏览器 Cookie 和 User-Agent。`/health` 的 `version` 应为 `1.0.2-cf.1`；本地扩展需在扩展管理页重新加载至 `1.0.5`。
++- 此版本起，已安装扩展 1.0.4 的用户也可重试 Bearer 导入，服务端会建立已知验证页所需 Cookie。扩展 1.0.5 起额外同步浏览器 Cookie 和 User-Agent。
 +- access token 过期后需重新登录并导入；站点返回验证网页仍可能阻止云端查询或签到。
- 
--每天手动打开一堆中转站签到很烦，而且经常忘记哪个站还有余额、哪个站签到失败了。
++
 +## 免费方案与保留功能
- 
--原项目（[chloemeadow0-code/api](https://github.com/chloemeadow0-code/api)）已经提供了基础的站点积分管理能力，我在它的基础上继续补了浏览器导入、站点适配和失败诊断，让它更适合长期挂着自己用。
++
 +使用 Cloudflare **Workers Free + SQLite Durable Objects + Static Assets + Cron Triggers**。配置文件会创建数据库绑定和定时任务，不需要购买 VPS、开通 Containers、KV、D1 或 R2。
- 
--做完之后确实不再挨个开网站了。顺便开源。
++
 +保留原项目的站点面板、账号编辑、同站点多账号、标签轮询、余额查询、手动/每日签到、日志、浏览器扩展导入、模型与价格、降价提醒、原有统一网关和调用统计。保留原页面布局与配色，补充 Cloudflare 提示与 Cookie / Bearer 登录方式选择。
- 
--## 相比原版，我改了什么
++
 +平台限制：免费 Workers 不运行原项目的服务器 Chromium/VNC，因此服务器浏览器登录与服务器浏览器续期不可用。**本地浏览器扩展导入仍然保留**。普通 HTTP 续期是否成功取决于目标站点；Cloudflare IP 风控、交互验证码、登录态过期等不能保证自动解决。
- 
--这个 fork 不是换个名字的搬运，主要改动都在"让更多站点能被管起来、出问题能看懂"这一层：
++
 +免费是指在官方免费额度内使用，并非无限资源。仅使用 SQLite 型 Durable Objects；不要将 `new_sqlite_classes` 改成传统 KV 型 `new_classes`。
- 
--### 浏览器一键导入
++
 +官方依据：
- 
--不再要求手工复制一堆站点 Cookie 和用户 ID。对于支持的站点，浏览器扩展可以直接从已登录的页面识别站点信息，一键导入自己的 Hub。导入前服务端会先真实验证凭据，验证不过不入库。
++
 +- Express 支持：https://developers.cloudflare.com/workers/tutorials/deploy-an-express-app/
 +- Durable Objects 免费计划与额度：https://developers.cloudflare.com/durable-objects/platform/pricing/
 +- Workers 限制：https://developers.cloudflare.com/workers/platform/limits/
- 
--### Adapter 站点适配体系
++
 +## 方法一：通过 GitHub 部署到 Cloudflare（推荐）
- 
--原版更多是固定的站点逻辑。现在把不同站点拆成独立的 Adapter：每个适配器自己知道怎么判断登录、读余额、识别签到状态、用什么鉴权。新支持一个站点 = 新增一个 adapter 文件 + 一份测试，不再往核心 runner 里堆 if/else。
++
 +以下步骤根据本次实际部署和排障过程重新整理。使用 **Workers Free**，部署完整仓库；项目的配置文件是根目录的 `wrangler.jsonc`。
- 
--### 未知站点只读探测
++
 +### 第 1 步：连接 GitHub 仓库
- 
--对没有适配器的网站可以做安全的只读探测（只发 GET/HEAD/OPTIONS），帮助判断它是否可能支持余额 / 签到接口。**不会对未知接口自动 POST 签到**——写操作只发给已确认的适配器端点。
++
 +项目已在 GitHub 中时，直接连接现有仓库即可。当前仓库为 `RomelArt/checkin-hub-workers`；使用自己的副本时，选择自己的仓库。
- 
--### 更清楚的失败原因
++
 +- **新建 Worker：** Cloudflare Dashboard → **Workers & Pages** → **创建应用 / Create application** → **GitHub** → 选择仓库。
 +- **已有 Worker，网页还显示 Hello world：** Workers & Pages → 打开这个 Worker → **设置 / Settings** → **构建 / Builds** → 连接或检查 GitHub 仓库。
- 
--签到或轮询失败时，明确归类为登录过期、接口变更、限流、已签到、网络错误、站点不支持等，卡片和日志直接显示具体原因，不再只显示一个模糊的"失败"。
++
 +私人仓库需要在 GitHub 授权页面允许 Cloudflare 访问。仓库根目录应直接包含 `package.json`、`package-lock.json`、`wrangler.jsonc`、`public`、`src`、`cf`；若从 ZIP 开始，先解压，再上传文件夹里面的源码文件。
- 
--### 自动签到标签
++
 +### 第 2 步：填写构建配置
- 
--浏览器导入后，如果适配器确认站点支持签到，会自动给站点加上「自动签到」标签并加入轮询队列（可在后台关闭）。
++
 +进入 **设置 → 构建 → 构建配置**，按下表填写：
- 
--### 通知接口
++
 +| 配置项 | 正确内容 |
 +| --- | --- |
 +| Worker 名称 | `checkin-hub-workers`，与 `wrangler.jsonc` 的 `name` 一致 |
@@ -104,46 +159,28 @@
 +| 左侧：构建命令 / Build command | `npm run prepare:cf` |
 +| **右侧：部署命令 / Deploy command** | **`npx wrangler deploy`** |
 +| Node.js | Node.js 24 LTS |
- 
--内置 webhook 通知（`NOTIFY_WEBHOOK_URL`）。只在连续签到失败、登录失效、适配器失效、余额明显变化时通知；正常签到成功不打扰。
++
 +**两个命令输入框不能都填 `npm run prepare:cf`。** 这个命令只准备适配器文件；如果执行两遍，日志也可能显示“成功”，但项目代码没有上传，网页仍会是 Hello world。真正上传和发布项目的是右侧的 `npx wrangler deploy`。
- 
--### 原来就有、继续保留的能力
++
 +Cloudflare 构建页里的命令是独立设置。修改 GitHub 中的 `wrangler.jsonc`，不会自动纠正页面里填错的部署命令。
- 
--这些来自原项目，本 fork 全部保留并兼容：
++
 +### 第 3 步：保存配置并启动部署
- 
--- 多站点余额查看与轮询
--- 手动 / 定时签到
--- 运行日志
--- 模型价格对比与降价提醒
--- 调用统计
--- OpenAI 兼容统一网关（`/v1`，多站点自动切换）
--- 凭据加密存储
++
 +1. 填好两个命令后，点击 **保存 / Save**；如果按钮在下方，向下滚动找到它。
 +2. 刷新这一页，确认右侧“部署命令”仍是 **`npx wrangler deploy`**，说明设置已保存。
 +3. 新建应用时，使用 **保存并部署 / Save and Deploy** 开始首次部署。已有 Worker 修改命令后，按第 5 步重试最新构建。
- 
--## 适合谁
++
 +成功部署会根据仓库配置创建 SQLite Durable Object 的 `HUB` 绑定和每 30 分钟运行一次的 Cron，一般不需要手动新建数据库或购买 VPS。
- 
--- 自己有多个 AI API / 中转站账号
--- 不想每天挨个打开网站签到
--- 想统一看余额和签到状态
--- 愿意自己部署一个轻量服务
++
 +### 第 4 步：设置运行时 Secret
- 
--## 快速开始
++
 +进入这个 Worker → **设置 → 变量与机密 / Variables and Secrets**，添加下面两项，类型都选 **Secret / 机密**：
- 
--### 本地运行
++
 +| 名称 | 内容 |
 +| --- | --- |
 +| `ADMIN_PASSWORD` | 自己设定的管理密码，至少 **12 位**。网页登录时输入这个密码。 |
 +| `APP_SECRET` | 至少 **32 位**随机字符串，用于加密站点凭据和签署会话。用密码管理器生成并长期保管。 |
- 
--需要 Node.js 20+。
++
 +这是 Worker 的**运行时机密**，要添加到“变量与机密”，仅放在“构建变量 / Build variables”里不能供线上程序使用。按界面提示保存并部署这些设置。
 +
 +如果两项已经配置好，保留原值即可。尤其是 `APP_SECRET`，重新部署时沿用原值；更换后，原来保存的站点凭据将无法解密，需要重新填写。
@@ -208,62 +245,31 @@
 -$env:GATEWAY_API_KEY="换成客户端访问网关时使用的总Key"
 -npm install
 -npm start
-+npm ci
-+npx wrangler login
-+npm run deploy
-+npx wrangler secret put ADMIN_PASSWORD
-+npx wrangler secret put APP_SECRET
- ```
- 
+-```
+-
 -打开 `http://localhost:8080`。注意：修改 `APP_SECRET` 后，已保存的加密凭据将无法解密。
-+每个 `secret put` 会要求输入对应值；不要把真实值写进脚本、聊天或 GitHub。也可以双击 `部署到Cloudflare.cmd` 完成安装、登录和源码部署，之后按窗口提示设置两个 Secret。
- 
+-
 -### Zeabur / Docker
-+首次部署、尚未设置 Secret 时，API 返回 503 是预期行为；页面不会使用原项目的默认 `admin` 密码放行。设置完即可使用。
- 
+-
 -1. Zeabur 新建项目选择本仓库，根目录 `Dockerfile` 自动识别。
 -2. 服务变量：`ADMIN_PASSWORD`、`APP_SECRET`（≥32 位随机）、`GATEWAY_API_KEY`。
 -3. **添加持久卷，挂载 `/data`**，否则重新部署后数据全部丢失。
 -4. Networking 绑定域名；健康检查 `https://<域名>/health`。
-+## 登录后怎样使用
- 
+-
 -轮询由进程内定时器完成，为避免重复签到请只运行一个副本。
-+1. 点击“添加站点”，填写原项目表单里的名称、网址、面板类型和登录凭据。
-+2. New API / One API 类型一般需要网页登录 Cookie 和数字用户 ID。它们不等于用来调用模型的 `sk-…` API Key。也可以安装目录里的 `browser-extension`，在本地浏览器登录目标站点后导入。
-+3. 保存后先点单个站点的“刷新”，核对余额，再点“签到”查看真实返回。
-+4. 要让站点**自动**运行：添加一个标签，例如“每日签到”，给账号勾选该标签，然后在“轮询标签”处点亮它。只保存账号而未点亮标签，不会自动执行。
-+5. 默认每 30 分钟刷新余额；北京时间每天 08:00 后的定时触发将当日签到任务入队。任务逐个执行，可能延后几秒或受平台调度影响。漏过 08:00 时，当天后续触发可补入队。
-+6. 同一个网站有两个账号时，可以“添加站点”两次，分别填写各自的 Cookie 和用户 ID。**上游浏览器扩展按站点网址匹配已有账号，重复导入可能覆盖同网址账号**；第二个账号建议通过表单单独新增、维护。
-+7. 导入失效时，在本地浏览器重新登录后更新凭据。需要验证码/风控的站点不能承诺无人值守。
- 
+-
 -### 浏览器扩展（可选，推荐）
-+本次沿用原项目的适配器，没有借用此前为四个域名编写的专用规则，也没有拿你的真实账号做签到验证。目标站点是否支持，需要部署后用自己的登录态验证。
- 
+-
 -扩展位于 [`browser-extension/`](browser-extension/)（Manifest V3，Chrome / Edge / Firefox），详见 [browser-extension/README.md](browser-extension/README.md)。
-+## 配置与数据
- 
+-
 -1. 后台「浏览器导入」面板 → **生成导入 Token**（只显示一次）。
 -2. 加载扩展，填入 Hub 地址与 Token。
 -3. 扫描已打开的标签页 → 勾选支持的站点 → **一键导入**。
-+- 非机密变量在 `wrangler.jsonc` 的 `vars` 中；默认时区 `Asia/Shanghai`、签到小时 `8`、余额和价格间隔 `30` 分钟。
-+- Cron 为每 30 分钟，间隔变量最小按 30 分钟处理；不要只把变量改成 5 就认为每 5 分钟执行。
-+- 上游网关使用独立的可选 `GATEWAY_API_KEY` Secret；不设置时，网关 API 拒绝访问。仅需签到/余额时不用设置它。
-+- 可选通知保留原来的 `NOTIFY_WEBHOOK_URL`；不设置就不发送外部通知。
-+- 数据保存在 `HUB` 中名为 `main` 的 SQLite Durable Object。更新代码不会清空数据；删除数据库命名空间、改对象名称或改绑新数据库可能丢失访问。
-+- **长期保管 `APP_SECRET`。** 随意更换后，原来保存的加密凭据将无法解密，需要重新填写。不要为了重新部署而重新生成它。
-+- 本地调试：将 `.dev.vars.example` 复制为 `.dev.vars`，换成自己的测试值，再运行 `npm run dev`。本地数据与云端数据分离；自动任务以已部署的 Cron 为准。
- 
+-
 -### 高级配置
-+## 改动与验证
- 
+-
 -以上之外的常用环境变量：
-+- 原有 Express 路由提取为 `createApp()`，使用 Cloudflare 官方 Node HTTP 兼容层运行。
-+- 原有同步 store 接口保留，云端后端改成 SQLite；保留 AES-256-GCM 格式，JSON 分块事务写入以避免单行过大。
-+- 原来的进程定时器改成 Cron → 持久任务队列 → DO alarms，按账号拆分执行；每日标记和队列均写入 SQLite。
-+- 声明式适配器在构建时从原目录打包，不依赖云端持久文件系统。
-+- 保留上游测试；增加真实 workerd/Miniflare 运行时测试和存储测试。测试中的网站请求使用 HTTP/DNS 夹具，不代表目标网站实测。
-+- 原 `Dockerfile`、`start-container.sh` 和 `.env.example` 仅保留作上游参考与测试依据，不作为本适配包的部署入口；本包请使用 `wrangler.jsonc`。
- 
+-
 -| 变量 | 说明 |
 -| --- | --- |
 -| `POLL_INTERVAL_MINUTES` | 余额轮询间隔（分钟） |
@@ -300,14 +306,10 @@
 -Base URL: https://你的域名/v1
 -API Key: 你设置的 GATEWAY_API_KEY
 -Model: 任意非空名称（自动按站点顺序切换真实模型）
-+```powershell
-+npm ci
-+npm test
- ```
- 
+-```
+-
 -支持 `/v1/models`、`/v1/chat/completions`、`/v1/responses`、`/v1/embeddings`，任一上游失败自动尝试下一个站点。
-+实际验证结果见 `验证记录.md`。未登录你的 Cloudflare 执行部署，也未宣称真实账号签到成功。
- 
+-
 -**兼容与迁移**：旧账号数据零迁移，只填了 `panelType` 的旧账号运行时自动映射到对应适配器（`newapi → new-api`、`generic → generic-json`）。
 -
 -## 基于什么项目
@@ -319,6 +321,55 @@
 ----
 -
 -**Product direction & final review: fox988r** · Built by two silicon workers: **GLM-5.3-Flash & GPT-5.6 Sol**
++npm ci
++npx wrangler login
++npm run deploy
++npx wrangler secret put ADMIN_PASSWORD
++npx wrangler secret put APP_SECRET
++```
++
++每个 `secret put` 会要求输入对应值；不要把真实值写进脚本、聊天或 GitHub。也可以双击 `部署到Cloudflare.cmd` 完成安装、登录和源码部署，之后按窗口提示设置两个 Secret。
++
++首次部署、尚未设置 Secret 时，API 返回 503 是预期行为；页面不会使用原项目的默认 `admin` 密码放行。设置完即可使用。
++
++## 登录后怎样使用
++
++1. 点击“添加站点”，填写原项目表单里的名称、网址、面板类型和登录凭据。
++2. New API / One API 类型一般需要网页登录 Cookie 和数字用户 ID。它们不等于用来调用模型的 `sk-…` API Key。也可以安装目录里的 `browser-extension`，在本地浏览器登录目标站点后导入。
++3. 保存后先点单个站点的“刷新”，核对余额，再点“签到”查看真实返回。
++4. 要让站点**自动**运行：添加一个标签，例如“每日签到”，给账号勾选该标签，然后在“轮询标签”处点亮它。只保存账号而未点亮标签，不会自动执行。
++5. 默认每 30 分钟刷新余额；北京时间每天 08:00 后的定时触发将当日签到任务入队。任务逐个执行，可能延后几秒或受平台调度影响。漏过 08:00 时，当天后续触发可补入队。
++6. 同一个网站有两个账号时，可以“添加站点”两次，分别填写各自的 Cookie 和用户 ID。**上游浏览器扩展按站点网址匹配已有账号，重复导入可能覆盖同网址账号**；第二个账号建议通过表单单独新增、维护。
++7. 导入失效时，在本地浏览器重新登录后更新凭据。需要验证码/风控的站点不能承诺无人值守。
++
++本次沿用原项目的适配器，没有借用此前为四个域名编写的专用规则，也没有拿你的真实账号做签到验证。目标站点是否支持，需要部署后用自己的登录态验证。
++
++## 配置与数据
++
++- 非机密变量在 `wrangler.jsonc` 的 `vars` 中；默认时区 `Asia/Shanghai`、签到小时 `8`、余额和价格间隔 `30` 分钟。
++- Cron 为每 30 分钟，间隔变量最小按 30 分钟处理；不要只把变量改成 5 就认为每 5 分钟执行。
++- 上游网关使用独立的可选 `GATEWAY_API_KEY` Secret；不设置时，网关 API 拒绝访问。仅需签到/余额时不用设置它。
++- 可选通知保留原来的 `NOTIFY_WEBHOOK_URL`；不设置就不发送外部通知。
++- 数据保存在 `HUB` 中名为 `main` 的 SQLite Durable Object。更新代码不会清空数据；删除数据库命名空间、改对象名称或改绑新数据库可能丢失访问。
++- **长期保管 `APP_SECRET`。** 随意更换后，原来保存的加密凭据将无法解密，需要重新填写。不要为了重新部署而重新生成它。
++- 本地调试：将 `.dev.vars.example` 复制为 `.dev.vars`，换成自己的测试值，再运行 `npm run dev`。本地数据与云端数据分离；自动任务以已部署的 Cron 为准。
++
++## 改动与验证
++
++- 原有 Express 路由提取为 `createApp()`，使用 Cloudflare 官方 Node HTTP 兼容层运行。
++- 原有同步 store 接口保留，云端后端改成 SQLite；保留 AES-256-GCM 格式，JSON 分块事务写入以避免单行过大。
++- 原来的进程定时器改成 Cron → 持久任务队列 → DO alarms，按账号拆分执行；每日标记和队列均写入 SQLite。
++- 声明式适配器在构建时从原目录打包，不依赖云端持久文件系统。
++- 保留上游测试；增加真实 workerd/Miniflare 运行时测试和存储测试。测试中的网站请求使用 HTTP/DNS 夹具，不代表目标网站实测。
++- 原 `Dockerfile`、`start-container.sh` 和 `.env.example` 仅保留作上游参考与测试依据，不作为本适配包的部署入口；本包请使用 `wrangler.jsonc`。
++
++```powershell
++npm ci
++npm test
++```
++
++实际验证结果见 `验证记录.md`。未登录你的 Cloudflare 执行部署，也未宣称真实账号签到成功。
++
 +原仓库未提供明确的 LICENSE，本适配包不擅自增加上游许可证；保留来源和上游说明。对外发布、分发请遵从原作者授权。
 --- /dev/null
 +++ b/UPSTREAM_README.md
@@ -603,13 +654,29 @@
  
  把浏览器里**已经登录**的 New API / One API 站点一键扫描并导入自建积分台，免去手工复制 Cookie、用户 ID 和接口地址。
 +
-+当前扩展版本：**1.0.5**；配套服务端：**1.0.2-cf.1**。支持 Cookie、自动识别的 Bearer，以及手动填写网页 Authorization 后只读验证。导入 Bearer 账号时保留浏览器实际附带的同站 Cookie 和 User-Agent；服务端验证成功后分别加密保存。
++当前扩展版本：**1.0.6**；配套服务端：**1.0.3-cf.1**。支持同站点多个账号、Cookie、自动识别的 Bearer，以及手动填写网页 Authorization 后只读验证。导入 Bearer 账号时保留浏览器实际附带的同站 Cookie 和 User-Agent；服务端验证成功后分别加密保存。
 +
 +单次页面请求约 4 秒超时、整站探测约 18 秒、页面通信约 20 秒。扫描只执行 GET，不会触发签到。
  
  ## 安装
  
-@@ -23,12 +27,52 @@
+@@ -17,18 +21,68 @@
+ 
+ ## 使用
+ 
++### 同一网站有两个账号
++
++1. 登录第一个账号，打开扩展并扫描当前站点，确认用户 ID 后点击「加入积分台」。
++2. 在网站切换到第二个账号，关闭扩展弹窗后重新打开并扫描，确认显示第二个用户 ID，再导入。
++3. 不同用户 ID 会创建两个独立账号；相同用户 ID 才提示更新该账号的登录态。积分台卡片显示用户 ID，各账号的余额和签到记录分别保存。
++
++需要云端服务 1.0.3-cf.1 或更新版本。旧扩展的请求也由新服务端按用户 ID 隔离；扩展 1.0.6 增加清晰的更新提示和导入前身份复核。切换账号后若提示身份改变，请重新扫描，勿沿用旧结果。历史缺少用户 ID 的记录不会自动覆盖，可以确认后在积分台自行整理。
++
++### 扫描与导入
++
+ 1. 在积分台后台网页「浏览器导入」面板点击「生成导入 Token」（只显示一次）。
+ 2. 点击扩展图标，展开「积分台连接设置」，填入积分台地址和导入 Token 并保存。
+ 3. 保持已登录的站点标签页打开，点击：
     - **扫描当前站点**：只探测当前活动标签页；
     - **扫描所有已打开标签页**：去重后探测所有 http/https 标签页。
  4. 勾选要收编的站点（缺用户 ID 的可以当场补填），点击「加入积分台」。
@@ -736,7 +803,7 @@
    "manifest_version": 3,
    "name": "站点积分台 · 收编助手",
 -  "version": "1.0.0",
-+  "version": "1.0.5",
++  "version": "1.0.6",
    "description": "把浏览器里已登录的 New API / One API 站点一键扫描并导入自建积分台。只在你主动点击时扫描当前打开的标签页，不读取浏览历史。",
    "permissions": ["tabs", "cookies", "scripting", "storage"],
    "host_permissions": ["http://*/*", "https://*/*"],
@@ -1063,7 +1130,7 @@
    if (site.status === 'unknown-site') return '<span class="badge warn">⚠️ Unknown Site</span>';
    if (site.status === 'error') return '<span class="badge bad">⚠️ 探测失败</span>';
    return '<span class="badge mute">— 非支持站点</span>';
-@@ -191,14 +308,15 @@
+@@ -191,14 +308,16 @@
    $('#results').innerHTML = items.map((site, index) => `
      <div class="site" data-origin="${site.origin}">
        <div class="head">
@@ -1076,13 +1143,14 @@
        <p class="desc">${escapeHtml(describeSite(site))}</p>
 -      ${site.status === 'missing-user-id' ? `<div class="uid-row">用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.candidates?.[0] || '')}" placeholder="填数字 ID"></div>` : ''}
 -      ${site.error && site.status !== 'missing-user-id' ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
++      ${site.loggedIn && site.userId ? `<p class="hint">账号 ID：${escapeHtml(site.userId)} · 同站不同账号分别保存</p>` : ''}
 +      ${site.authDiagnostics ? `<p class="hint">认证探测：仅 Cookie ${Number(site.authDiagnostics.cookieAttempts) || 0} 次 · 找到登录令牌 ${Number(site.authDiagnostics.storedTokens) || 0} 个 · Bearer ${Number(site.authDiagnostics.bearerAttempts) || 0} 次（同时携带浏览器 Cookie）</p>` : ''}
 +      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">以目标网页 self 请求的 New-Api-User 为准。自动识别失败时，可在下面填写同一请求的 Authorization，再点验证。</p><label>网页登录 Authorization（可选）<input class="authorization-input" data-origin="${site.origin}" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer …；只填在此处，无需发到聊天"></label><button class="verify-auth" data-origin="${site.origin}" ${authBusy || scanBusy ? 'disabled' : ''}>验证网页登录</button><p class="hint">仅向当前站点验证，验证成功后再由你点击「加入积分台」。不会保存到扩展设置。</p>` : ''}
 +      ${site.error ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
      </div>`).join('') || '<p class="hint">还没有扫描结果。</p>';
    document.querySelectorAll('.uid-input').forEach(input => {
      input.oninput = () => {
-@@ -209,17 +327,65 @@
+@@ -209,17 +328,65 @@
        refreshImportButton();
      };
    });
@@ -1151,7 +1219,7 @@
    if (!settingsReady) $('#importStatus').textContent = '请先在「积分台连接设置」里填写地址与导入 Token。';
  }
  
-@@ -228,15 +394,21 @@
+@@ -228,38 +395,60 @@
  }
  
  async function hubFetch(path, options = {}) {
@@ -1179,19 +1247,34 @@
    const sites = selectedSites();
    $('#importBtn').disabled = true;
    for (const site of sites) {
-@@ -249,12 +421,21 @@
-         $('#importStatus').textContent = `已跳过 ${origin}`;
+     const origin = site.origin;
+     try {
+-      const check = await hubFetch(`/api/import/check?baseUrl=${encodeURIComponent(origin)}`);
++      // 导入时再次核对身份，避免扫描后切换账号，把新 Cookie 写进旧账号。
++      const wasVerified = site.loggedIn;
++      const previousUserId = String(site.userId || '').replace(/^0+(?=\d)/, '');
++      const verified = await probeTab(site, settings.hubUrl, site.userId, site.authType === 'bearer' ? site.authCredential || '' : '');
++      if (verified?.origin !== origin) throw new Error('目标标签页已切换站点，请重新扫描');
++      if (!verified?.loggedIn || !verified.importable) throw new Error(verified?.error || '当前账号登录验证失败，请刷新目标网页再扫描');
++      if (wasVerified && previousUserId !== String(verified.userId || '').replace(/^0+(?=\d)/, '')) {
++        throw new Error(`当前登录账号已变为 ID ${verified.userId}，请重新扫描后再导入`);
++      }
++      Object.assign(site, verified);
++      const check = await hubFetch(`/api/import/check?baseUrl=${encodeURIComponent(origin)}&userId=${encodeURIComponent(site.userId)}`);
+       if (check.status === 401) throw new Error('导入 Token 无效或已吊销，请到积分台后台重新生成');
+       if (check.status !== 200) throw new Error(check.data.error || `检查失败 HTTP ${check.status}`);
+-      if (check.data.exists && !confirm(`${origin} 已在积分台（${check.data.name}）。\n是否覆盖它的登录态与用户 ID？`)) {
+-        $('#importStatus').textContent = `已跳过 ${origin}`;
++      if (check.data.exists && String(check.data.userId || '').replace(/^0+(?=\d)/, '') !== String(site.userId).replace(/^0+(?=\d)/, '')) {
++        throw new Error('积分台尚未确认同站账号身份，请更新积分台服务后重试');
++      }
++      if (check.data.exists && !confirm(`${origin} 的账号 ID ${site.userId} 已在积分台（${check.data.name}）。\n是否更新该账号的登录态？`)) {
++        $('#importStatus').textContent = `已跳过 ${origin} 的账号 ID ${site.userId}`;
          continue;
        }
 -      const cookies = await callApi(chrome.cookies.getAll.bind(chrome.cookies), { url: origin });
 -      const credential = (cookies || []).map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
 -      if (!credential) throw new Error('未读取到该站点的 Cookie（可能已被站点清除）');
-+      if (['missing-user-id', 'unauthenticated'].includes(site.status)) {
-+        const verified = await probeTab(site, settings.hubUrl, site.userId);
-+        if (verified?.origin !== origin) throw new Error('目标标签页已切换站点，请重新扫描');
-+        if (!verified?.loggedIn) throw new Error(verified?.error || '更正用户 ID 后仍无法验证登录，请刷新目标网页再扫描');
-+        Object.assign(site, verified);
-+      }
 +      const authType = site.authType === 'bearer' ? 'bearer' : 'cookie';
 +      // Bearer 探测也使用 credentials:include；保留同一请求携带的会话/防护 Cookie。
 +      const cookies = await withTimeout(callApi(chrome.cookies.getAll.bind(chrome.cookies), { url: `${origin}/api/user/self` }), 5000, '读取登录 Cookie 超时，请重新扫描');
@@ -1205,7 +1288,13 @@
        });
        if (response.status !== 200) throw new Error(response.data.error || `导入失败 HTTP ${response.status}`);
        const label = response.data.result === 'created' ? '已加入' : '已更新登录态';
-@@ -269,17 +450,25 @@
+       const balance = response.data.verification?.balance ? `，余额 ${response.data.verification.balance}` : '';
+-      $('#importStatus').textContent = `${site.name} ${label}${balance}`;
++      $('#importStatus').textContent = `${site.name}（账号 ID ${site.userId}）${label}${balance}`;
+       site.imported = true;
+       scanResults.delete(origin);
+     } catch (error) {
+@@ -269,17 +458,25 @@
    renderResults();
  }
  
@@ -1233,7 +1322,7 @@
    }
    const { targets } = dedupeOrigins(tabs, settings.hubUrl);
    if (!targets.length) { $('#scanStatus').textContent = '没有可扫描的 http/https 标签页。'; renderResults(); return; }
-@@ -287,8 +476,16 @@
+@@ -287,8 +484,16 @@
    const sites = await scan(targets);
    for (const site of sites) scanResults.set(site.origin, site);
    const okCount = sites.filter(site => site.status === 'ok').length;
@@ -1252,7 +1341,7 @@
  }
  
  $('#saveSettings').onclick = async () => {
-@@ -301,6 +498,7 @@
+@@ -301,6 +506,7 @@
  $('#importBtn').onclick = importSelected;
  
  (async () => {
@@ -1262,7 +1351,7 @@
    renderResults();
 --- /dev/null
 +++ b/cf-tests/runtime.mjs
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,264 @@
 +import assert from 'node:assert/strict';
 +import fs from 'node:fs/promises';
 +import path from 'node:path';
@@ -1276,6 +1365,10 @@
 +let checks = 0;
 +let remoteCheckins = 0;
 +let importAuthType = 'cookie';
++const importIdentities = new Map([
++  ['fixture-workers-access-token', { id: '123', quota: 2500000 }],
++  ['fixture-workers-second-token', { id: '456', quota: 4250000 }]
++]);
 +const anyrouterChallengeHtml = await fs.readFile(new URL('../test/fixtures/anyrouter-challenge.html', import.meta.url), 'utf8');
 +const anyrouterChallengeValue = anyRouterChallengeCookie('https://anyrouter.top', anyrouterChallengeHtml);
 +let anyrouterClearance = 'fixture-workers-clearance';
@@ -1296,7 +1389,7 @@
 +  durableObjects: { HUB: { className: 'CheckinHub', useSQLite: true } },
 +  outboundService: async request => {
 +    const url = new URL(request.url);
-+    remoteRequests.push({ host: url.hostname, path: url.pathname, method: request.method, cookie: request.headers.get('cookie'), authorization: request.headers.get('authorization'), userAgent: request.headers.get('user-agent') });
++    remoteRequests.push({ host: url.hostname, path: url.pathname, method: request.method, cookie: request.headers.get('cookie'), authorization: request.headers.get('authorization'), userAgent: request.headers.get('user-agent'), userId: request.headers.get('new-api-user') });
 +    if (url.hostname === 'cloudflare-dns.com' && url.pathname === '/dns-query') {
 +      const ipv6 = ['AAAA', '28'].includes(url.searchParams.get('type'));
 +      return Response.json({ Status: 0, Question: [{ name: 'example.com', type: ipv6 ? 28 : 1 }], Answer: ipv6 ? [] : [{ name: 'example.com', type: 1, TTL: 300, data: '93.184.216.34' }] });
@@ -1311,11 +1404,15 @@
 +    }
 +    if (url.pathname === '/api/status') return Response.json({ success: true, data: { system_name: 'New API fixture', quota_per_unit: 500000 } });
 +    const bearerExpected = url.hostname === 'anyrouter.top' || (url.hostname === 'import.example.com' && importAuthType === 'bearer');
-+    if (bearerExpected ? request.headers.get('authorization') !== 'Bearer fixture-workers-access-token' || (url.hostname !== 'anyrouter.top' && request.headers.has('cookie')) : !request.headers.get('cookie') || request.headers.has('authorization')) return Response.json({ message: 'unauthorized' }, { status: 401 });
-+    if (url.pathname.startsWith('/api/user/') && request.headers.get('new-api-user') !== '123') return Response.json({ message: 'missing user id' }, { status: 401 });
++    const identity = url.hostname === 'import.example.com' && bearerExpected
++      ? importIdentities.get((request.headers.get('authorization') || '').replace(/^Bearer /, ''))
++      : { id: '123', quota: 2500000 };
++    const validBearer = url.hostname === 'import.example.com' ? Boolean(identity) : request.headers.get('authorization') === 'Bearer fixture-workers-access-token';
++    if (bearerExpected ? !validBearer || (url.hostname !== 'anyrouter.top' && request.headers.has('cookie')) : !request.headers.get('cookie') || request.headers.has('authorization')) return Response.json({ message: 'unauthorized' }, { status: 401 });
++    if (url.pathname.startsWith('/api/user/') && request.headers.get('new-api-user') !== identity.id) return Response.json({ message: 'incorrect user id for this credential' }, { status: 401 });
 +    if (url.pathname === '/balance') return Response.json({ balance: 12.5 });
 +    if (url.pathname === '/checkin' && request.method === 'POST') { remoteCheckins++; return Response.json({ success: true, message: '签到成功' }); }
-+    if (url.pathname === '/api/user/self') return Response.json({ success: true, data: { id: 123, quota: 2500000 } });
++    if (url.pathname === '/api/user/self') return Response.json({ success: true, data: { id: Number(identity.id), quota: identity.quota } });
 +    if (url.pathname === (url.hostname === 'anyrouter.top' ? '/api/user/sign_in' : '/api/user/checkin')) {
 +      if (request.method === 'POST') remoteCheckins++;
 +      return Response.json({ success: true, message: request.method === 'POST' ? '签到成功' : 'checkin supported', data: {} });
@@ -1422,6 +1519,47 @@
 +  await mf.unsafeEvictDurableObject('checkin-hub-workers-test', 'CheckinHub', { name: 'main' });
 +  check((await json(`/api/accounts/${imported.account.id}/poll`, 'POST')).lastStatus === 'ok', 'persisted Bearer account sends Authorization and New-Api-User after eviction');
 +  check((await json(`/api/accounts/${imported.account.id}/checkin`, 'POST')).lastCheckinStatus === 'ok' && remoteCheckins === beforeImport + 1, 'Bearer check-in sends one authenticated POST');
++  const importHeaders = { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' };
++  const checkImport = async userId => {
++    const query = new URLSearchParams({ baseUrl: 'https://import.example.com' });
++    if (userId !== undefined) query.set('userId', userId);
++    const response = await mf.dispatchFetch(`https://hub.example/api/import/check?${query}`, { headers: importHeaders });
++    assert.ok(response.ok);
++    return response.json();
++  };
++  const secondPreflight = await checkImport('456');
++  check(secondPreflight.exists === false && secondPreflight.siteExists === true, 'different user on an existing site is offered as a new account');
++  check((await checkImport()).exists === false, 'legacy preflight without a user ID never suggests replacing a site account');
++  const firstPreflight = await checkImport('123');
++  check(firstPreflight.exists === true && firstPreflight.accountId === imported.account.id, 'preflight identifies the existing account by site and user ID');
++  const firstBeforeSecondImport = JSON.parse((await raw.exec('SELECT value FROM hub_state WHERE id = 1'))[0].value).accounts.find(account => account.id === imported.account.id);
++  const secondPayload = { name: '同站扩展第二账号', baseUrl: 'https://import.example.com', panelType: 'newapi', adapterId: 'new-api', userId: '456', authType: 'bearer', credential: 'fixture-workers-second-token' };
++  const secondImportResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: importHeaders, body: JSON.stringify(secondPayload) });
++  const secondImport = await secondImportResponse.json();
++  check(secondImportResponse.ok && secondImport.result === 'created' && secondImport.account.id !== imported.account.id, 'extension imports a second user on the same site into a separate account');
++  const secondSavedState = (await raw.exec('SELECT value FROM hub_state WHERE id = 1'))[0].value;
++  const secondSavedAccounts = JSON.parse(secondSavedState).accounts.filter(account => account.baseUrl === secondPayload.baseUrl);
++  check(secondSavedAccounts.length === 2 && secondSavedAccounts.find(account => account.id === imported.account.id).credential === firstBeforeSecondImport.credential && !secondSavedState.includes(secondPayload.credential), 'second-user import preserves the first credential and encrypts the second credential independently');
++  importIdentities.delete(secondPayload.credential);
++  secondPayload.credential = 'fixture-workers-second-token-rotated';
++  importIdentities.set(secondPayload.credential, { id: '456', quota: 4500000 });
++  const secondUpdateResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: importHeaders, body: JSON.stringify(secondPayload) });
++  const secondUpdate = await secondUpdateResponse.json();
++  check(secondUpdateResponse.ok && secondUpdate.result === 'updated' && secondUpdate.account.id === secondImport.account.id, 're-importing the second user updates only that user instead of the first site match');
++  const secondUpdatedAccounts = JSON.parse((await raw.exec('SELECT value FROM hub_state WHERE id = 1'))[0].value).accounts.filter(account => account.baseUrl === secondPayload.baseUrl);
++  check(secondUpdatedAccounts.length === 2 && secondUpdatedAccounts.find(account => account.id === imported.account.id).credential === firstBeforeSecondImport.credential && secondUpdatedAccounts.find(account => account.id === secondImport.account.id).credential !== secondSavedAccounts.find(account => account.id === secondImport.account.id).credential, 'credential rotation changes only the matching account and creates no duplicates');
++  check((await checkImport('456')).accountId === secondImport.account.id, 'second-user preflight returns the second account rather than the first site match');
++  await mf.unsafeEvictDurableObject('checkin-hub-workers-test', 'CheckinHub', { name: 'main' });
++  const firstAfterEviction = await json(`/api/accounts/${imported.account.id}/poll`, 'POST');
++  const secondAfterEviction = await json(`/api/accounts/${secondImport.account.id}/poll`, 'POST');
++  check(firstAfterEviction.lastStatus === 'ok' && firstAfterEviction.balanceRaw === 2500000 && secondAfterEviction.lastStatus === 'ok' && secondAfterEviction.balanceRaw === 4500000, 'both users retain their own credentials and balances after Durable Object eviction');
++  const beforeMultiUserPosts = remoteRequests.length;
++  const beforeMultiUserCheckins = remoteCheckins;
++  const firstUserCheckin = await json(`/api/accounts/${imported.account.id}/checkin`, 'POST');
++  const secondUserCheckin = await json(`/api/accounts/${secondImport.account.id}/checkin`, 'POST');
++  const multiUserPosts = remoteRequests.slice(beforeMultiUserPosts).filter(request => request.host === 'import.example.com' && request.method === 'POST');
++  check(firstUserCheckin.lastCheckinStatus === 'ok' && secondUserCheckin.lastCheckinStatus === 'ok' && remoteCheckins === beforeMultiUserCheckins + 2 && multiUserPosts.length === 2 && multiUserPosts[0].userId === '123' && multiUserPosts[0].authorization === 'Bearer fixture-workers-access-token' && multiUserPosts[1].userId === '456' && multiUserPosts[1].authorization === 'Bearer fixture-workers-second-token-rotated', 'each persisted user signs in once using its own user ID and credential');
++  await json(`/api/accounts/${secondImport.account.id}`, 'DELETE');
 +  const beforeAnyrouter = remoteCheckins;
 +  const beforeAnyrouterRequests = remoteRequests.length;
 +  const anyrouterResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'AnyRouter 协议夹具', baseUrl: 'https://anyrouter.top', panelType: 'newapi', userId: '123', authType: 'bearer', credential: 'fixture-workers-access-token', browserCookie: 'acw_tc=fixture-workers-clearance', browserUserAgent: 'Fixture Workers Browser/1.0' }) });
@@ -1727,7 +1865,7 @@
 -  "name": "site-points-hub",
 -  "version": "1.0.0",
 +  "name": "checkin-hub-workers",
-+  "version": "1.0.2-cf.1",
++  "version": "1.0.3-cf.1",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -1735,7 +1873,7 @@
 -      "name": "site-points-hub",
 -      "version": "1.0.0",
 +      "name": "checkin-hub-workers",
-+      "version": "1.0.2-cf.1",
++      "version": "1.0.3-cf.1",
        "dependencies": {
          "express": "^5.1.0"
        },
@@ -3900,7 +4038,7 @@
 -  "name": "checkin-hub",
 -  "version": "1.0.0",
 +  "name": "checkin-hub-workers",
-+  "version": "1.0.2-cf.1",
++  "version": "1.0.3-cf.1",
    "private": true,
    "type": "module",
    "repository": {
@@ -3935,7 +4073,15 @@
  }
 --- a/public/app.js
 +++ b/public/app.js
-@@ -278,13 +278,19 @@
+@@ -67,6 +67,7 @@
+       <div class="top"><strong>${esc(a.name)}</strong><span class="drag-handle" title="拖动排序">⋮⋮</span><span class="status ${a.lastStatus === 'error' ? 'error' : ''}">${a.lastStatus === 'error' ? '异常' : a.lastStatus === 'ok' ? '正常' : '未运行'}</span></div>
+       <div class="site-tags">${(a.tags || []).map(tag => `<span>${esc(tag)}</span>`).join('') || '<span class="empty-tag">未设置标签</span>'}</div>
+       <a class="site-link" href="${esc(a.baseUrl)}" target="_blank" rel="noopener noreferrer">打开站点 ↗</a>
++      ${a.userId ? `<span class="browser-badge">用户 ID：${esc(a.userId)}</span>` : ''}
+       ${a.refreshMode === 'browser' ? '<span class="browser-badge">服务器浏览器续期</span>' : ''}
+       ${a.source === 'browser-import' ? '<span class="browser-badge">浏览器导入</span>' : ''}
+       ${a.checkinSupported === true ? '<span class="checkin-badge">签到接口 ✅</span>' : a.checkinSupported === null && a.source === 'browser-import' ? '<span class="checkin-badge unknown">签到接口待验证</span>' : ''}
+@@ -278,13 +279,19 @@
  $('#cancel').onclick = () => $('#editor').close();
  function toggleFields() { const custom = $('#panelType').value === 'generic'; $('#simpleFields').classList.toggle('hidden', custom); $('#advancedFields').classList.toggle('hidden', !custom); }
  $('#panelType').onchange = toggleFields;
@@ -3958,7 +4104,7 @@
    button.disabled = true; button.textContent = '正在保存…';
    try {
      await api('/api/accounts', { method: 'POST', body: JSON.stringify(values) });
-@@ -293,7 +299,7 @@
+@@ -293,7 +300,7 @@
    finally { button.disabled = false; button.textContent = '保存'; }
  };
  
@@ -4132,7 +4278,7 @@
    try {
 --- a/src/browserImport.js
 +++ b/src/browserImport.js
-@@ -1,8 +1,10 @@
+@@ -1,13 +1,37 @@
  import crypto from 'node:crypto';
 -import { decrypt, encrypt, mutateStore, readStore } from './store.js';
 -import { call, formatQuota, readRemainingQuota, safeUrl } from './runner.js';
@@ -4145,7 +4291,34 @@
  
  const AUTO_CHECKIN_TAG = '自动签到';
  
-@@ -57,14 +59,17 @@
+ const TOKEN_PREFIX = 'sphimp_';
+ const MAX_IMPORT_RECORDS = 30;
++
++function normalizeUserId(value) {
++  const id = String(value ?? '').trim();
++  return /^\d{1,20}$/.test(id) ? id.replace(/^0+(?=\d)/, '') : '';
++}
++
++function siteOrigin(value) {
++  try {
++    const url = new URL(String(value || '').trim());
++    return ['http:', 'https:'].includes(url.protocol) && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password ? url.origin : '';
++  } catch { return ''; }
++}
++
++function matchingSiteAccounts(accounts, baseUrl) {
++  const origin = siteOrigin(baseUrl);
++  return origin ? accounts.filter(account => siteOrigin(account.baseUrl) === origin) : [];
++}
++
++function matchingIdentity(accounts, userId) {
++  const id = normalizeUserId(userId);
++  return id ? accounts.filter(account => account.panelType !== 'generic' && normalizeUserId(account.userId) === id) : [];
++}
+ 
+ const importRateBuckets = new Map();
+ let importChain = Promise.resolve();
+@@ -57,14 +81,17 @@
  // “路由不存在”和“方法不允许”，所以返回 true（确认支持）/ null（未确认）。
  async function probeCheckinEndpoint(account) {
    try {
@@ -4167,7 +4340,16 @@
      return null;
    } catch {
      return null;
-@@ -97,12 +102,19 @@
+@@ -76,6 +103,8 @@
+   try { statusData = await call(account, '/api/status', 'GET', 'public'); } catch {}
+   const self = await call(account, '/api/user/self', 'GET', 'newapi');
+   if (self?.success === false) throw new Error(self?.message || '站点返回登录失败');
++  const verifiedUserId = normalizeUserId(self?.data?.id);
++  if (!verifiedUserId || verifiedUserId !== normalizeUserId(account.userId)) throw new Error('登录账号与用户 ID 不一致，请重新扫描当前登录账号');
+   const rawBalance = readRemainingQuota(self);
+   if (rawBalance === undefined) throw new Error(self?.message || '登录验证失败：余额响应中没有 data.quota');
+   const statusHint = JSON.stringify(statusData).match(/"(checkin[_-]?enabled|checkinEnabled|sign[_-]?in[_-]?enabled)"\s*:\s*(true|1)/i);
+@@ -97,12 +126,19 @@
    const baseUrl = String(body.baseUrl || '').trim().replace(/\/+$/, '');
    const requestedAdapter = String(body.adapterId || '').trim();
    const knownAdapter = requestedAdapter && getRegistry().get(requestedAdapter) ? requestedAdapter : '';
@@ -4177,8 +4359,9 @@
      baseUrl,
      panelType: body.panelType === 'generic' ? 'generic' : 'newapi',
      adapterId: knownAdapter,
-     userId: String(body.userId || '').replace(/\D/g, '').slice(0, 20),
+-    userId: String(body.userId || '').replace(/\D/g, '').slice(0, 20),
 -    credential: String(body.credential || '').replace(/^Cookie:\s*/i, '').trim().slice(0, 8192),
++    userId: normalizeUserId(body.userId),
 +    authType,
 +    browserCookie: authType === 'bearer' ? normalizeBrowserCookie(body.browserCookie) : '',
 +    browserUserAgent: normalizeBrowserUserAgent(body.browserUserAgent),
@@ -4188,7 +4371,22 @@
      name: String(body.name || '').trim().slice(0, 60),
      tags: sanitizedTags(body.tags)
    };
-@@ -149,7 +161,12 @@
+@@ -143,17 +179,29 @@
+   }
+ 
+   app.get('/api/import/check', importAuth, (req, res) => {
+-    const baseUrl = String(req.query.baseUrl || '').trim().replace(/\/+$/, '');
+-    const account = readStore().accounts.find(x => x.baseUrl === baseUrl);
+-    res.json({ exists: Boolean(account), name: account?.name || null });
++    const accounts = matchingSiteAccounts(readStore().accounts, req.query.baseUrl);
++    const matches = matchingIdentity(accounts, req.query.userId);
++    const account = matches.length === 1 ? matches[0] : null;
++    res.json({
++      exists: Boolean(account), name: account?.name || null,
++      accountId: account?.id || null, userId: account ? normalizeUserId(account.userId) : null,
++      siteExists: accounts.length > 0, siteAccountCount: accounts.length,
++      conflict: matches.length > 1 || accounts.some(item => item.panelType === 'generic')
++    });
    });
  
    app.post('/api/import/account', importAuth, async (req, res) => {
@@ -4202,7 +4400,13 @@
      if (!payload.baseUrl) return res.status(400).json({ error: '缺少站点地址' });
      try {
        const parsed = new URL(payload.baseUrl);
-@@ -163,15 +180,18 @@
+-      if (!['https:', 'http:'].includes(parsed.protocol) || parsed.pathname !== '/') return res.status(400).json({ error: '站点地址必须是根地址，例如 https://api.example.com' });
++      if (!siteOrigin(payload.baseUrl)) return res.status(400).json({ error: '站点地址必须是根地址，例如 https://api.example.com' });
++      payload.baseUrl = parsed.origin;
+       await safeUrl(payload.baseUrl, '/');
+     } catch (error) {
+       return res.status(400).json({ error: `站点地址无效：${error.message}` });
+@@ -163,15 +211,18 @@
  
      const probe = {
        baseUrl: payload.baseUrl, panelType: payload.panelType, userId: payload.userId,
@@ -4214,7 +4418,8 @@
      };
      let verification;
      try {
-       if (payload.adapterId) {
+-      if (payload.adapterId) {
++      if (payload.adapterId && !['new-api', 'one-api'].includes(payload.adapterId)) {
          // 声明式/自定义 adapter：用适配器自身的余额实现做导入验证。
          const adapter = getRegistry().get(payload.adapterId);
 -        probe.authType = adapter.auth === 'configurable' ? 'cookie' : adapter.auth;
@@ -4224,7 +4429,17 @@
          const result = await adapter.run(createAdapterContext(probe, { dryRun: true }), probe, 'poll');
          verification = { balance: result.balance, rawBalance: result.rawBalance, checkinSupported: await probeCheckinEndpoint(probe) };
        } else {
-@@ -192,7 +212,12 @@
+@@ -187,12 +238,20 @@
+         try {
+           resolve(mutateStore(db => {
+             const now = new Date().toISOString();
+-            const old = db.accounts.find(x => x.baseUrl === payload.baseUrl);
+-            if (old?.panelType === 'generic') return { result: 'conflict', message: '该地址已存在自定义 JSON API 站点，未覆盖' };
++            const siteAccounts = matchingSiteAccounts(db.accounts, payload.baseUrl);
++            if (siteAccounts.some(account => account.panelType === 'generic')) return { result: 'conflict', message: '该地址已存在自定义 JSON API 站点，未覆盖' };
++            const matches = matchingIdentity(siteAccounts, payload.userId);
++            if (matches.length > 1) return { result: 'conflict', message: '该站点的同一用户 ID 已有多条记录，请先在积分台整理重复账号' };
++            const old = matches[0];
              const shared = {
                name: payload.name || old?.name || payload.baseUrl.replace(/^https?:\/\//, ''),
                userId: payload.userId || old?.userId || '',
@@ -4238,6 +4453,26 @@
                adapterId: payload.adapterId || (payload.panelType === 'generic' ? 'generic-json' : 'new-api'),
                tags: [...new Set([...(old?.tags || []), ...payload.tags])].slice(0, 10),
                source: 'browser-import',
+@@ -237,6 +296,10 @@
+       });
+     });
+     if (outcome.error) return res.status(400).json({ error: outcome.error });
++    if (outcome.result === 'conflict') {
++      recordImport(payload.name || payload.baseUrl, payload.baseUrl, 'conflict', outcome.message);
++      return res.status(409).json({ error: outcome.message, result: 'conflict' });
++    }
+ 
+     recordImport(outcome.account.name, payload.baseUrl, outcome.result, verification.balance);
+     mutateStore(db => { if (db.importToken) db.importToken.lastUsedAt = new Date().toISOString(); });
+@@ -246,7 +309,7 @@
+       existed: outcome.result !== 'created',
+       autoTagged: Boolean(outcome.autoTagged),
+       verification: { balance: verification.balance, checkinSupported: verification.checkinSupported },
+-      account: { id: outcome.account.id, name: outcome.account.name, adapterId: outcome.account.adapterId }
++      account: { id: outcome.account.id, name: outcome.account.name, userId: outcome.account.userId, adapterId: outcome.account.adapterId }
+     });
+   });
+ 
 --- /dev/null
 +++ b/src/browserSession.js
 @@ -0,0 +1,35 @@
@@ -5074,7 +5309,13 @@
 +});
 --- a/test/browserImport.test.js
 +++ b/test/browserImport.test.js
-@@ -15,14 +15,25 @@
+@@ -1,4 +1,4 @@
+-import test, { after } from 'node:test';
++import test, { after, beforeEach } from 'node:test';
+ import assert from 'node:assert/strict';
+ import fs from 'node:fs';
+ import os from 'node:os';
+@@ -15,23 +15,37 @@
  }));
  
  const realFetch = globalThis.fetch;
@@ -5099,12 +5340,52 @@
 -const { installImportRoutes, rotateImportToken, revokeImportToken } = await import('../src/browserImport.js');
 -const { readStore } = await import('../src/store.js');
 +const { installImportRoutes, rotateImportToken, revokeImportToken, verifyImportedAccount } = await import('../src/browserImport.js');
-+const { decrypt, encrypt, readStore } = await import('../src/store.js');
++const { decrypt, encrypt, mutateStore, readStore } = await import('../src/store.js');
 +const { runAccount } = await import('../src/runner.js');
  
  const app = express();
++app.set('trust proxy', 'loopback');
  app.use(express.json());
-@@ -247,3 +258,142 @@
+ installImportRoutes(app, (_req, _res, next) => next());
+ const server = app.listen(0, '127.0.0.1');
+ await new Promise(resolve => server.once('listening', resolve));
+ const base = `http://127.0.0.1:${server.address().port}`;
++let testClient = 0;
++beforeEach(() => { testClient += 1; });
+ const callApi = async (apiPath, options = {}) => {
+-  const response = await realFetch(`${base}${apiPath}`, options);
++  const response = await realFetch(`${base}${apiPath}`, { ...options, headers: { ...options.headers, 'x-forwarded-for': `192.0.2.${testClient}` } });
+   return { status: response.status, body: await response.json().catch(() => ({})) };
+ };
+ 
+@@ -97,7 +111,7 @@
+   assert.notEqual(account.id, 'forged-id');
+ });
+ 
+-test('re-importing the same baseUrl updates instead of duplicating', async () => {
++test('re-importing the same site and user ID updates instead of duplicating', async () => {
+   const before = readStore().accounts.length;
+   const response = await callApi('/api/import/account', {
+     method: 'POST',
+@@ -161,7 +175,7 @@
+ });
+ 
+ test('check endpoint reports existing sites without exposing credentials', async () => {
+-  const response = await callApi(`/api/import/check?baseUrl=${encodeURIComponent('https://example.com')}`, { headers: { authorization: `Bearer ${token}` } });
++  const response = await callApi(`/api/import/check?baseUrl=${encodeURIComponent('https://example.com')}&userId=42`, { headers: { authorization: `Bearer ${token}` } });
+   assert.equal(response.status, 200);
+   assert.equal(response.body.exists, true);
+   assert.ok(!JSON.stringify(response.body).includes(credential));
+@@ -192,7 +206,7 @@
+   const manual = readStore().accounts.find(x => x.id === 'manual-1');
+   assert.equal(manual.source, undefined, '手动账号不带 browser-import 来源标记');
+   assert.equal(manual.credential, 'encrypted-manual');
+-  const response = await callApi(`/api/import/check?baseUrl=${encodeURIComponent('https://example.com')}`, { headers: { authorization: `Bearer ${token}` } });
++  const response = await callApi(`/api/import/check?baseUrl=${encodeURIComponent('https://example.com')}&userId=42`, { headers: { authorization: `Bearer ${token}` } });
+   assert.equal(response.status, 200);
+   assert.equal(response.body.name, '糖糕站改名');
+ });
+@@ -247,3 +261,245 @@
    assert.equal(legacy.adapterId, 'new-api');
    assert.equal(legacy.source, 'browser-import');
  });
@@ -5247,6 +5528,109 @@
 +    }
 +  } finally { upstream.set('/api/user/checkin', previous); }
 +});
++
++test('two users on the same normalized site keep separate credentials and update only their own account', async () => {
++  const first = readStore().accounts.find(account => account.baseUrl === goodPayload.baseUrl && account.userId === '42');
++  const firstSnapshot = structuredClone(first);
++  const previousSelf = upstream.get('/api/user/self');
++  try {
++    upstream.set('/api/user/self', { status: 200, body: { success: true, data: { id: 43, quota: 2500000 } } });
++    const secondPayload = { ...goodPayload, baseUrl: 'https://EXAMPLE.COM:443/', userId: '0043', credential: 'session=second-account', name: '糖糕站第二账号' };
++    const imported = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify(secondPayload) });
++    assert.equal(imported.status, 200, JSON.stringify(imported.body));
++    assert.equal(imported.body.result, 'created');
++    assert.notEqual(imported.body.account.id, first.id);
++    assert.equal(imported.body.account.userId, '43');
++    assert.deepEqual(readStore().accounts.find(account => account.id === first.id), firstSnapshot);
++    const second = readStore().accounts.find(account => account.id === imported.body.account.id);
++    assert.equal(second.baseUrl, goodPayload.baseUrl);
++    assert.equal(decrypt(second.credential), 'session=second-account');
++    assert.equal(second.balance, '$5.00');
++
++    for (const [userId, expected] of [['42', first], ['0043', second], ['44', null], ['', null]]) {
++      const checked = await callApi(`/api/import/check?baseUrl=${encodeURIComponent('https://EXAMPLE.COM:443/')}&userId=${userId}`, { headers: authHeaders });
++      assert.equal(checked.status, 200);
++      assert.equal(checked.body.exists, Boolean(expected));
++      assert.equal(checked.body.accountId, expected?.id || null);
++      assert.equal(checked.body.name, expected?.name || null);
++      assert.equal(checked.body.siteAccountCount, 2);
++      assert.equal(checked.body.siteExists, true);
++      assert.equal(checked.body.conflict, false);
++    }
++    const rotated = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...secondPayload, credential: 'session=second-account-rotated' }) });
++    assert.equal(rotated.body.result, 'updated');
++    assert.equal(rotated.body.account.id, second.id);
++    assert.deepEqual(readStore().accounts.find(account => account.id === first.id), firstSnapshot);
++    assert.equal(decrypt(readStore().accounts.find(account => account.id === second.id).credential), 'session=second-account-rotated');
++    upstream.set('/api/user/self', previousSelf);
++    const refreshedFirst = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, credential: 'session=first-account-rotated' }) });
++    assert.equal(refreshedFirst.body.result, 'updated');
++    assert.equal(refreshedFirst.body.account.id, first.id);
++    assert.equal(decrypt(readStore().accounts.find(account => account.id === second.id).credential), 'session=second-account-rotated');
++    assert.equal(readStore().accounts.filter(account => account.baseUrl === goodPayload.baseUrl).length, 2);
++  } finally { upstream.set('/api/user/self', previousSelf); }
++});
++
++test('legacy accounts without a user ID are preserved instead of being overwritten', async () => {
++  const legacy = { id: 'legacy-without-user-id', baseUrl: 'https://example.com/', name: '历史账号', panelType: 'newapi', credential: encrypt('session=legacy') };
++  mutateStore(db => { db.accounts.push(legacy); });
++  const previousSelf = upstream.get('/api/user/self');
++  try {
++    upstream.set('/api/user/self', { status: 200, body: { success: true, data: { id: 44, quota: 500000 } } });
++    const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, userId: '44', credential: 'session=fourth-account' }) });
++    assert.equal(response.status, 200, JSON.stringify(response.body));
++    assert.equal(response.body.result, 'created');
++    assert.notEqual(response.body.account.id, legacy.id);
++    assert.deepEqual(readStore().accounts.find(account => account.id === legacy.id), legacy);
++  } finally { upstream.set('/api/user/self', previousSelf); }
++});
++
++test('generic site conflicts return JSON 409 and preserve the original record', async () => {
++  const generic = { id: 'generic-conflict', baseUrl: 'https://EXAMPLE.ORG:443/', name: '自定义站', panelType: 'generic', credential: encrypt('custom-fixture-credential') };
++  mutateStore(db => { db.accounts.push(generic); });
++  try {
++    const before = readStore().accounts;
++    const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, baseUrl: 'https://example.org' }) });
++    assert.equal(response.status, 409);
++    assert.equal(response.body.result, 'conflict');
++    assert.match(response.body.error, /自定义 JSON API/);
++    assert.deepEqual(readStore().accounts, before);
++  } finally { mutateStore(db => { db.accounts = db.accounts.filter(account => account.id !== generic.id); }); }
++});
++
++test('ambiguous duplicate identities are rejected instead of updating an arbitrary account', async () => {
++  const original = readStore().accounts.find(account => account.baseUrl === goodPayload.baseUrl && account.userId === '42');
++  mutateStore(db => { db.accounts.push({ ...original, id: 'duplicate-identity' }); });
++  try {
++    const before = readStore().accounts;
++    const check = await callApi(`/api/import/check?baseUrl=${encodeURIComponent(goodPayload.baseUrl)}&userId=42`, { headers: authHeaders });
++    assert.equal(check.body.exists, false);
++    assert.equal(check.body.conflict, true);
++    const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify(goodPayload) });
++    assert.equal(response.status, 409);
++    assert.match(response.body.error, /同一用户 ID/);
++    assert.deepEqual(readStore().accounts, before);
++  } finally { mutateStore(db => { db.accounts = db.accounts.filter(account => account.id !== 'duplicate-identity'); }); }
++});
++
++test('stale browser user ID cannot replace another account even with valid credentials', async () => {
++  const before = readStore().accounts;
++  for (const adapterId of ['', 'new-api', 'one-api']) {
++    const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, adapterId, userId: '43' }) });
++    assert.equal(response.status, 400);
++    assert.match(response.body.error, /登录账号与用户 ID 不一致/);
++    assert.deepEqual(readStore().accounts, before);
++  }
++});
++
++test('malformed IDs and non-root URLs are rejected without silently selecting another identity', async () => {
++  for (const change of [{ userId: '4x2' }, { userId: '123456789012345678901' }, { baseUrl: 'https://example.com?account=42' }, { baseUrl: 'https://example.com/#account42' }, { baseUrl: 'https://user@example.com' }]) {
++    remoteRequests.length = 0;
++    const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, ...change }) });
++    assert.equal(response.status, 400, JSON.stringify(change));
++    assert.equal(remoteRequests.length, 0);
++  }
++});
 --- /dev/null
 +++ b/test/browserSession.test.js
 @@ -0,0 +1,18 @@
@@ -5331,7 +5715,7 @@
 +});
 --- /dev/null
 +++ b/test/extensionScan.test.js
-@@ -0,0 +1,600 @@
+@@ -0,0 +1,723 @@
 +import test from 'node:test';
 +import assert from 'node:assert/strict';
 +import fs from 'node:fs';
@@ -5358,13 +5742,13 @@
 +function response(data, status = 200) { return { status, text: async () => JSON.stringify(data) }; }
 +const settle = () => new Promise(resolve => setImmediate(resolve));
 +
-+async function makePopup({ inject, query, fetch, cookies, timerCap = 35 } = {}) {
++async function makePopup({ inject, query, fetch, cookies, confirm, timerCap = 35 } = {}) {
 +  const nodes = new Map();
 +  const node = selector => {
 +    if (!nodes.has(selector)) nodes.set(selector, { value: '', textContent: '', innerHTML: '', disabled: false, open: false });
 +    return nodes.get(selector);
 +  };
-+  const calls = { tabs: 0, injections: 0, cookies: 0, cookieFilters: [], stored: [] };
++  const calls = { tabs: 0, injections: 0, cookies: 0, cookieFilters: [], stored: [], confirmations: [] };
 +  const controls = { ids: [], picks: [], authorizations: [], verify: [] };
 +  const querySelectorAll = selector => {
 +    const html = node('#results').innerHTML;
@@ -5407,7 +5791,8 @@
 +        else callback([{ result: fixture }]);
 +      } }
 +    },
-+    dedupeOrigins, detectSite, describeSite, URL, Promise, AbortController, fetch, confirm: () => true,
++    dedupeOrigins, detectSite, describeSite, URL, Promise, AbortController, fetch,
++    confirm(message) { calls.confirmations.push(message); return confirm ? confirm(message) : true; },
 +    // Accelerate timeout fixtures; no real browser is launched by these tests.
 +    setTimeout: (callback, ms) => setTimeout(callback, Math.min(ms, timerCap)),
 +    clearTimeout
@@ -5762,6 +6147,128 @@
 +  assert.equal(popup.calls.cookies, 1);
 +});
 +
++test('a second account on the same site is checked by user ID and imported without an overwrite prompt', async () => {
++  let imported;
++  const popup = await makePopup({
++    cookies: [{ name: 'session', value: 'fixture-second-account-cookie' }],
++    inject(_request, callback) {
++      callback([{ result: { ...fixture, userId: '84', self: { status: 200, data: { data: { id: 84, quota: 2000000 } } } } }]);
++    },
++    async fetch(url, options) {
++      if (url.includes('/check?')) {
++        assert.equal(new URL(url).searchParams.get('baseUrl'), fixture.origin);
++        assert.equal(new URL(url).searchParams.get('userId'), '84');
++        return { status: 200, json: async () => ({ exists: false, siteExists: true, siteAccountCount: 1 }) };
++      }
++      imported = JSON.parse(options.body);
++      return { status: 200, json: async () => ({ result: 'created' }) };
++    }
++  });
++  await popup.runScan('current');
++  assert.match(popup.node('#results').innerHTML, /账号 ID：84/);
++  await popup.importSelected();
++  assert.equal(popup.calls.confirmations.length, 0);
++  assert.equal(imported.userId, '84');
++  assert.equal(imported.credential, 'session=fixture-second-account-cookie');
++  assert.match(popup.node('#importStatus').textContent, /账号 ID 84.*已加入/);
++});
++
++test('re-importing the same user confirms only that account and cancellation saves nothing', async () => {
++  let writes = 0;
++  const popup = await makePopup({
++    confirm: () => false,
++    async fetch(url, options) {
++      if (options.method === 'POST') writes++;
++      return { status: 200, json: async () => ({ exists: true, name: '我的主账号', userId: '42', accountId: 'stored-account', siteAccountCount: 2 }) };
++    }
++  });
++  await popup.runScan('current');
++  await popup.importSelected();
++  assert.equal(popup.calls.confirmations.length, 1);
++  assert.match(popup.calls.confirmations[0], /账号 ID 42.*我的主账号/);
++  assert.match(popup.calls.confirmations[0], /更新该账号的登录态/);
++  assert.doesNotMatch(popup.calls.confirmations[0], /覆盖|用户 ID/);
++  assert.equal(writes, 0);
++  assert.equal(popup.calls.cookies, 0);
++  assert.match(popup.node('#importStatus').textContent, /已跳过.*账号 ID 42/);
++});
++
++test('site-only duplicate responses from an older hub cannot authorize an account overwrite', async () => {
++  let writes = 0;
++  const popup = await makePopup({
++    async fetch(_url, options) {
++      if (options.method === 'POST') writes++;
++      return { status: 200, json: async () => ({ exists: true, name: '另一个账号' }) };
++    }
++  });
++  await popup.runScan('current');
++  await popup.importSelected();
++  assert.equal(writes, 0);
++  assert.equal(popup.calls.confirmations.length, 0);
++  assert.match(popup.node('#importStatus').textContent, /更新积分台服务/);
++});
++
++test('switching the logged-in account after scanning blocks import before hub or Cookie access', async () => {
++  let probes = 0, hubRequests = 0;
++  const popup = await makePopup({
++    inject(_request, callback) {
++      probes++;
++      callback([{ result: probes === 1 ? fixture : { ...fixture, userId: '84', self: { status: 200, data: { data: { id: 84, quota: 2000000 } } } } }]);
++    },
++    async fetch() { hubRequests++; throw new Error('Unexpected hub request'); }
++  });
++  await popup.runScan('current');
++  await popup.importSelected();
++  assert.equal(hubRequests, 0);
++  assert.equal(popup.calls.cookies, 0);
++  assert.match(popup.node('#importStatus').textContent, /当前登录账号已变为 ID 84.*重新扫描/);
++});
++
++test('verified Bearer identity is rechecked using the same token before duplicate detection', async () => {
++  const token = 'fixture-pinned-login-token';
++  let probes = 0;
++  const popup = await makePopup({
++    inject(request, callback) {
++      probes++;
++      if (probes === 2) assert.equal(request.args[1].authorization, token);
++      callback([{ result: { ...fixture, authType: 'bearer', authCredential: token } }]);
++    },
++    async fetch(url) {
++      assert.equal(probes, 2);
++      return { status: 200, json: async () => url.includes('/check?') ? { exists: false } : { result: 'created' } };
++    }
++  });
++  await popup.runScan('current');
++  await popup.importSelected();
++  assert.match(popup.node('#importStatus').textContent, /账号 ID 42.*已加入/);
++});
++
++test('a corrected unverified ID is resolved before checking whether that account already exists', async () => {
++  let probes = 0, checkedUserId, imported;
++  const popup = await makePopup({
++    cookies: [{ name: 'session', value: 'fixture-cookie' }],
++    inject(_request, callback) {
++      probes++;
++      callback([{ result: probes === 1
++        ? { ...fixture, userId: '', candidates: [], self: { status: 401, data: { message: '缺少 New-Api-User' } } }
++        : { ...fixture, userId: '84', self: { status: 200, data: { data: { id: 84, quota: 2000000 } } } } }]);
++    },
++    async fetch(url, options) {
++      if (url.includes('/check?')) checkedUserId = new URL(url).searchParams.get('userId');
++      else imported = JSON.parse(options.body);
++      return { status: 200, json: async () => url.includes('/check?') ? { exists: false } : { result: 'created' } };
++    }
++  });
++  await popup.runScan('current');
++  popup.controls.ids[0].value = '42';
++  popup.controls.ids[0].oninput();
++  popup.controls.picks[0].checked = true;
++  popup.controls.picks[0].onchange();
++  await popup.importSelected();
++  assert.equal(checkedUserId, '84');
++  assert.equal(imported.userId, '84');
++});
++
 +test('manual user ID is tried before stale storage user IDs', async () => {
 +  const ids = [];
 +  const probe = makeProbe(async (path, options) => {
@@ -6074,8 +6581,17 @@
 +exit /b 1
 --- /dev/null
 +++ b/验证记录.md
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,104 @@
 +# Cloudflare 适配验证记录
++
++## 1.0.3-cf.1 / 扩展 1.0.6：同站多账号导入
++
++- 2026-12-05（Asia/Shanghai）：用户在 ps.air-outer.com 切换第二账号后，扩展提示覆盖。根因是预检查和保存均仅匹配 baseUrl。
++- 导入改为按规范化根地址和用户 ID 匹配；不同用户创建独立记录，相同用户只更新对应记录。保留缺用户 ID 的历史记录；同身份重复记录、自定义站冲突返回 JSON HTTP 409。
++- New API / One API 以账号接口实际返回的用户 ID 复核身份；切换账号后旧扫描 ID 不会写入原账号。扩展每次导入前只读复核，预检查附用户 ID，界面显示用户 ID。
++- 旧扩展不带用户 ID 的预检查不会再提示按网站覆盖；实际导入仍由服务端核对身份并隔离。新扩展版本为 1.0.6。
++- npm test 退出码 0：206 项 Node、6 项存储测试、Wrangler dry-run、62 项 Workers runtime 全部通过。日志：verification/multi-account-1.0.3-tests.txt。
++- Workers 使用按令牌确定用户身份的远端夹具，覆盖两账号独立保存、只更新目标账号、SQLite DO 重启后的独立余额及各自签到 POST；真实 ps.air-outer.com 两账号尚待用户重试验证。线上部署结果另记于交付说明。
 +
 +## 1.0.2-cf.1 / 扩展 1.0.5：AnyRouter 云端 HTML 验证页
 +

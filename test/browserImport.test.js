@@ -1,4 +1,4 @@
-import test, { after } from 'node:test';
+import test, { after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,17 +32,20 @@ globalThis.fetch = async (input, init = {}) => {
 };
 
 const { installImportRoutes, rotateImportToken, revokeImportToken, verifyImportedAccount } = await import('../src/browserImport.js');
-const { decrypt, encrypt, readStore } = await import('../src/store.js');
+const { decrypt, encrypt, mutateStore, readStore } = await import('../src/store.js');
 const { runAccount } = await import('../src/runner.js');
 
 const app = express();
+app.set('trust proxy', 'loopback');
 app.use(express.json());
 installImportRoutes(app, (_req, _res, next) => next());
 const server = app.listen(0, '127.0.0.1');
 await new Promise(resolve => server.once('listening', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
+let testClient = 0;
+beforeEach(() => { testClient += 1; });
 const callApi = async (apiPath, options = {}) => {
-  const response = await realFetch(`${base}${apiPath}`, options);
+  const response = await realFetch(`${base}${apiPath}`, { ...options, headers: { ...options.headers, 'x-forwarded-for': `192.0.2.${testClient}` } });
   return { status: response.status, body: await response.json().catch(() => ({})) };
 };
 
@@ -108,7 +111,7 @@ test('ignores fields the browser is not allowed to set', async () => {
   assert.notEqual(account.id, 'forged-id');
 });
 
-test('re-importing the same baseUrl updates instead of duplicating', async () => {
+test('re-importing the same site and user ID updates instead of duplicating', async () => {
   const before = readStore().accounts.length;
   const response = await callApi('/api/import/account', {
     method: 'POST',
@@ -172,7 +175,7 @@ test('import refuses loopback targets even over https', async () => {
 });
 
 test('check endpoint reports existing sites without exposing credentials', async () => {
-  const response = await callApi(`/api/import/check?baseUrl=${encodeURIComponent('https://example.com')}`, { headers: { authorization: `Bearer ${token}` } });
+  const response = await callApi(`/api/import/check?baseUrl=${encodeURIComponent('https://example.com')}&userId=42`, { headers: { authorization: `Bearer ${token}` } });
   assert.equal(response.status, 200);
   assert.equal(response.body.exists, true);
   assert.ok(!JSON.stringify(response.body).includes(credential));
@@ -203,7 +206,7 @@ test('manual accounts created through the admin API keep working alongside impor
   const manual = readStore().accounts.find(x => x.id === 'manual-1');
   assert.equal(manual.source, undefined, '手动账号不带 browser-import 来源标记');
   assert.equal(manual.credential, 'encrypted-manual');
-  const response = await callApi(`/api/import/check?baseUrl=${encodeURIComponent('https://example.com')}`, { headers: { authorization: `Bearer ${token}` } });
+  const response = await callApi(`/api/import/check?baseUrl=${encodeURIComponent('https://example.com')}&userId=42`, { headers: { authorization: `Bearer ${token}` } });
   assert.equal(response.status, 200);
   assert.equal(response.body.name, '糖糕站改名');
 });
@@ -396,4 +399,107 @@ test('HTML and non-JSON check-in responses never confirm capability or trigger a
       assert.ok(remoteRequests.every(request => request.method === 'GET'));
     }
   } finally { upstream.set('/api/user/checkin', previous); }
+});
+
+test('two users on the same normalized site keep separate credentials and update only their own account', async () => {
+  const first = readStore().accounts.find(account => account.baseUrl === goodPayload.baseUrl && account.userId === '42');
+  const firstSnapshot = structuredClone(first);
+  const previousSelf = upstream.get('/api/user/self');
+  try {
+    upstream.set('/api/user/self', { status: 200, body: { success: true, data: { id: 43, quota: 2500000 } } });
+    const secondPayload = { ...goodPayload, baseUrl: 'https://EXAMPLE.COM:443/', userId: '0043', credential: 'session=second-account', name: '糖糕站第二账号' };
+    const imported = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify(secondPayload) });
+    assert.equal(imported.status, 200, JSON.stringify(imported.body));
+    assert.equal(imported.body.result, 'created');
+    assert.notEqual(imported.body.account.id, first.id);
+    assert.equal(imported.body.account.userId, '43');
+    assert.deepEqual(readStore().accounts.find(account => account.id === first.id), firstSnapshot);
+    const second = readStore().accounts.find(account => account.id === imported.body.account.id);
+    assert.equal(second.baseUrl, goodPayload.baseUrl);
+    assert.equal(decrypt(second.credential), 'session=second-account');
+    assert.equal(second.balance, '$5.00');
+
+    for (const [userId, expected] of [['42', first], ['0043', second], ['44', null], ['', null]]) {
+      const checked = await callApi(`/api/import/check?baseUrl=${encodeURIComponent('https://EXAMPLE.COM:443/')}&userId=${userId}`, { headers: authHeaders });
+      assert.equal(checked.status, 200);
+      assert.equal(checked.body.exists, Boolean(expected));
+      assert.equal(checked.body.accountId, expected?.id || null);
+      assert.equal(checked.body.name, expected?.name || null);
+      assert.equal(checked.body.siteAccountCount, 2);
+      assert.equal(checked.body.siteExists, true);
+      assert.equal(checked.body.conflict, false);
+    }
+    const rotated = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...secondPayload, credential: 'session=second-account-rotated' }) });
+    assert.equal(rotated.body.result, 'updated');
+    assert.equal(rotated.body.account.id, second.id);
+    assert.deepEqual(readStore().accounts.find(account => account.id === first.id), firstSnapshot);
+    assert.equal(decrypt(readStore().accounts.find(account => account.id === second.id).credential), 'session=second-account-rotated');
+    upstream.set('/api/user/self', previousSelf);
+    const refreshedFirst = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, credential: 'session=first-account-rotated' }) });
+    assert.equal(refreshedFirst.body.result, 'updated');
+    assert.equal(refreshedFirst.body.account.id, first.id);
+    assert.equal(decrypt(readStore().accounts.find(account => account.id === second.id).credential), 'session=second-account-rotated');
+    assert.equal(readStore().accounts.filter(account => account.baseUrl === goodPayload.baseUrl).length, 2);
+  } finally { upstream.set('/api/user/self', previousSelf); }
+});
+
+test('legacy accounts without a user ID are preserved instead of being overwritten', async () => {
+  const legacy = { id: 'legacy-without-user-id', baseUrl: 'https://example.com/', name: '历史账号', panelType: 'newapi', credential: encrypt('session=legacy') };
+  mutateStore(db => { db.accounts.push(legacy); });
+  const previousSelf = upstream.get('/api/user/self');
+  try {
+    upstream.set('/api/user/self', { status: 200, body: { success: true, data: { id: 44, quota: 500000 } } });
+    const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, userId: '44', credential: 'session=fourth-account' }) });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(response.body.result, 'created');
+    assert.notEqual(response.body.account.id, legacy.id);
+    assert.deepEqual(readStore().accounts.find(account => account.id === legacy.id), legacy);
+  } finally { upstream.set('/api/user/self', previousSelf); }
+});
+
+test('generic site conflicts return JSON 409 and preserve the original record', async () => {
+  const generic = { id: 'generic-conflict', baseUrl: 'https://EXAMPLE.ORG:443/', name: '自定义站', panelType: 'generic', credential: encrypt('custom-fixture-credential') };
+  mutateStore(db => { db.accounts.push(generic); });
+  try {
+    const before = readStore().accounts;
+    const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, baseUrl: 'https://example.org' }) });
+    assert.equal(response.status, 409);
+    assert.equal(response.body.result, 'conflict');
+    assert.match(response.body.error, /自定义 JSON API/);
+    assert.deepEqual(readStore().accounts, before);
+  } finally { mutateStore(db => { db.accounts = db.accounts.filter(account => account.id !== generic.id); }); }
+});
+
+test('ambiguous duplicate identities are rejected instead of updating an arbitrary account', async () => {
+  const original = readStore().accounts.find(account => account.baseUrl === goodPayload.baseUrl && account.userId === '42');
+  mutateStore(db => { db.accounts.push({ ...original, id: 'duplicate-identity' }); });
+  try {
+    const before = readStore().accounts;
+    const check = await callApi(`/api/import/check?baseUrl=${encodeURIComponent(goodPayload.baseUrl)}&userId=42`, { headers: authHeaders });
+    assert.equal(check.body.exists, false);
+    assert.equal(check.body.conflict, true);
+    const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify(goodPayload) });
+    assert.equal(response.status, 409);
+    assert.match(response.body.error, /同一用户 ID/);
+    assert.deepEqual(readStore().accounts, before);
+  } finally { mutateStore(db => { db.accounts = db.accounts.filter(account => account.id !== 'duplicate-identity'); }); }
+});
+
+test('stale browser user ID cannot replace another account even with valid credentials', async () => {
+  const before = readStore().accounts;
+  for (const adapterId of ['', 'new-api', 'one-api']) {
+    const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, adapterId, userId: '43' }) });
+    assert.equal(response.status, 400);
+    assert.match(response.body.error, /登录账号与用户 ID 不一致/);
+    assert.deepEqual(readStore().accounts, before);
+  }
+});
+
+test('malformed IDs and non-root URLs are rejected without silently selecting another identity', async () => {
+  for (const change of [{ userId: '4x2' }, { userId: '123456789012345678901' }, { baseUrl: 'https://example.com?account=42' }, { baseUrl: 'https://example.com/#account42' }, { baseUrl: 'https://user@example.com' }]) {
+    remoteRequests.length = 0;
+    const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, ...change }) });
+    assert.equal(response.status, 400, JSON.stringify(change));
+    assert.equal(remoteRequests.length, 0);
+  }
 });

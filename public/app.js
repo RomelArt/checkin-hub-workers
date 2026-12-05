@@ -67,6 +67,7 @@ function render(data) {
       <div class="top"><strong>${esc(a.name)}</strong><span class="drag-handle" title="拖动排序">⋮⋮</span><span class="status ${a.lastStatus === 'error' ? 'error' : ''}">${a.lastStatus === 'error' ? '异常' : a.lastStatus === 'ok' ? '正常' : '未运行'}</span></div>
       <div class="site-tags">${(a.tags || []).map(tag => `<span>${esc(tag)}</span>`).join('') || '<span class="empty-tag">未设置标签</span>'}</div>
       <a class="site-link" href="${esc(a.baseUrl)}" target="_blank" rel="noopener noreferrer">打开站点 ↗</a>
+      ${a.userId ? `<span class="browser-badge">用户 ID：${esc(a.userId)}</span>` : ''}
       ${a.refreshMode === 'browser' ? '<span class="browser-badge">服务器浏览器续期</span>' : ''}
       ${a.source === 'browser-import' ? '<span class="browser-badge">浏览器导入</span>' : ''}
       ${a.checkinSupported === true ? '<span class="checkin-badge">签到接口 ✅</span>' : a.checkinSupported === null && a.source === 'browser-import' ? '<span class="checkin-badge unknown">签到接口待验证</span>' : ''}

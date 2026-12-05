@@ -24,13 +24,13 @@ function makeProbe(fetch, storage = {}, origin = fixture.origin) {
 function response(data, status = 200) { return { status, text: async () => JSON.stringify(data) }; }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-async function makePopup({ inject, query, fetch, cookies, timerCap = 35 } = {}) {
+async function makePopup({ inject, query, fetch, cookies, confirm, timerCap = 35 } = {}) {
   const nodes = new Map();
   const node = selector => {
     if (!nodes.has(selector)) nodes.set(selector, { value: '', textContent: '', innerHTML: '', disabled: false, open: false });
     return nodes.get(selector);
   };
-  const calls = { tabs: 0, injections: 0, cookies: 0, cookieFilters: [], stored: [] };
+  const calls = { tabs: 0, injections: 0, cookies: 0, cookieFilters: [], stored: [], confirmations: [] };
   const controls = { ids: [], picks: [], authorizations: [], verify: [] };
   const querySelectorAll = selector => {
     const html = node('#results').innerHTML;
@@ -73,7 +73,8 @@ async function makePopup({ inject, query, fetch, cookies, timerCap = 35 } = {}) 
         else callback([{ result: fixture }]);
       } }
     },
-    dedupeOrigins, detectSite, describeSite, URL, Promise, AbortController, fetch, confirm: () => true,
+    dedupeOrigins, detectSite, describeSite, URL, Promise, AbortController, fetch,
+    confirm(message) { calls.confirmations.push(message); return confirm ? confirm(message) : true; },
     // Accelerate timeout fixtures; no real browser is launched by these tests.
     setTimeout: (callback, ms) => setTimeout(callback, Math.min(ms, timerCap)),
     clearTimeout
@@ -426,6 +427,128 @@ test('corrected user ID is revalidated with stored Bearer before import', async 
   assert.equal(imported.authType, 'bearer');
   assert.equal(imported.credential, 'fixture-corrected-token');
   assert.equal(popup.calls.cookies, 1);
+});
+
+test('a second account on the same site is checked by user ID and imported without an overwrite prompt', async () => {
+  let imported;
+  const popup = await makePopup({
+    cookies: [{ name: 'session', value: 'fixture-second-account-cookie' }],
+    inject(_request, callback) {
+      callback([{ result: { ...fixture, userId: '84', self: { status: 200, data: { data: { id: 84, quota: 2000000 } } } } }]);
+    },
+    async fetch(url, options) {
+      if (url.includes('/check?')) {
+        assert.equal(new URL(url).searchParams.get('baseUrl'), fixture.origin);
+        assert.equal(new URL(url).searchParams.get('userId'), '84');
+        return { status: 200, json: async () => ({ exists: false, siteExists: true, siteAccountCount: 1 }) };
+      }
+      imported = JSON.parse(options.body);
+      return { status: 200, json: async () => ({ result: 'created' }) };
+    }
+  });
+  await popup.runScan('current');
+  assert.match(popup.node('#results').innerHTML, /账号 ID：84/);
+  await popup.importSelected();
+  assert.equal(popup.calls.confirmations.length, 0);
+  assert.equal(imported.userId, '84');
+  assert.equal(imported.credential, 'session=fixture-second-account-cookie');
+  assert.match(popup.node('#importStatus').textContent, /账号 ID 84.*已加入/);
+});
+
+test('re-importing the same user confirms only that account and cancellation saves nothing', async () => {
+  let writes = 0;
+  const popup = await makePopup({
+    confirm: () => false,
+    async fetch(url, options) {
+      if (options.method === 'POST') writes++;
+      return { status: 200, json: async () => ({ exists: true, name: '我的主账号', userId: '42', accountId: 'stored-account', siteAccountCount: 2 }) };
+    }
+  });
+  await popup.runScan('current');
+  await popup.importSelected();
+  assert.equal(popup.calls.confirmations.length, 1);
+  assert.match(popup.calls.confirmations[0], /账号 ID 42.*我的主账号/);
+  assert.match(popup.calls.confirmations[0], /更新该账号的登录态/);
+  assert.doesNotMatch(popup.calls.confirmations[0], /覆盖|用户 ID/);
+  assert.equal(writes, 0);
+  assert.equal(popup.calls.cookies, 0);
+  assert.match(popup.node('#importStatus').textContent, /已跳过.*账号 ID 42/);
+});
+
+test('site-only duplicate responses from an older hub cannot authorize an account overwrite', async () => {
+  let writes = 0;
+  const popup = await makePopup({
+    async fetch(_url, options) {
+      if (options.method === 'POST') writes++;
+      return { status: 200, json: async () => ({ exists: true, name: '另一个账号' }) };
+    }
+  });
+  await popup.runScan('current');
+  await popup.importSelected();
+  assert.equal(writes, 0);
+  assert.equal(popup.calls.confirmations.length, 0);
+  assert.match(popup.node('#importStatus').textContent, /更新积分台服务/);
+});
+
+test('switching the logged-in account after scanning blocks import before hub or Cookie access', async () => {
+  let probes = 0, hubRequests = 0;
+  const popup = await makePopup({
+    inject(_request, callback) {
+      probes++;
+      callback([{ result: probes === 1 ? fixture : { ...fixture, userId: '84', self: { status: 200, data: { data: { id: 84, quota: 2000000 } } } } }]);
+    },
+    async fetch() { hubRequests++; throw new Error('Unexpected hub request'); }
+  });
+  await popup.runScan('current');
+  await popup.importSelected();
+  assert.equal(hubRequests, 0);
+  assert.equal(popup.calls.cookies, 0);
+  assert.match(popup.node('#importStatus').textContent, /当前登录账号已变为 ID 84.*重新扫描/);
+});
+
+test('verified Bearer identity is rechecked using the same token before duplicate detection', async () => {
+  const token = 'fixture-pinned-login-token';
+  let probes = 0;
+  const popup = await makePopup({
+    inject(request, callback) {
+      probes++;
+      if (probes === 2) assert.equal(request.args[1].authorization, token);
+      callback([{ result: { ...fixture, authType: 'bearer', authCredential: token } }]);
+    },
+    async fetch(url) {
+      assert.equal(probes, 2);
+      return { status: 200, json: async () => url.includes('/check?') ? { exists: false } : { result: 'created' } };
+    }
+  });
+  await popup.runScan('current');
+  await popup.importSelected();
+  assert.match(popup.node('#importStatus').textContent, /账号 ID 42.*已加入/);
+});
+
+test('a corrected unverified ID is resolved before checking whether that account already exists', async () => {
+  let probes = 0, checkedUserId, imported;
+  const popup = await makePopup({
+    cookies: [{ name: 'session', value: 'fixture-cookie' }],
+    inject(_request, callback) {
+      probes++;
+      callback([{ result: probes === 1
+        ? { ...fixture, userId: '', candidates: [], self: { status: 401, data: { message: '缺少 New-Api-User' } } }
+        : { ...fixture, userId: '84', self: { status: 200, data: { data: { id: 84, quota: 2000000 } } } } }]);
+    },
+    async fetch(url, options) {
+      if (url.includes('/check?')) checkedUserId = new URL(url).searchParams.get('userId');
+      else imported = JSON.parse(options.body);
+      return { status: 200, json: async () => url.includes('/check?') ? { exists: false } : { result: 'created' } };
+    }
+  });
+  await popup.runScan('current');
+  popup.controls.ids[0].value = '42';
+  popup.controls.ids[0].oninput();
+  popup.controls.picks[0].checked = true;
+  popup.controls.picks[0].onchange();
+  await popup.importSelected();
+  assert.equal(checkedUserId, '84');
+  assert.equal(imported.userId, '84');
 });
 
 test('manual user ID is tried before stale storage user IDs', async () => {

@@ -11,6 +11,10 @@ const secret = 'local-test-encryption-key-32-characters-minimum';
 let checks = 0;
 let remoteCheckins = 0;
 let importAuthType = 'cookie';
+const importIdentities = new Map([
+  ['fixture-workers-access-token', { id: '123', quota: 2500000 }],
+  ['fixture-workers-second-token', { id: '456', quota: 4250000 }]
+]);
 const anyrouterChallengeHtml = await fs.readFile(new URL('../test/fixtures/anyrouter-challenge.html', import.meta.url), 'utf8');
 const anyrouterChallengeValue = anyRouterChallengeCookie('https://anyrouter.top', anyrouterChallengeHtml);
 let anyrouterClearance = 'fixture-workers-clearance';
@@ -31,7 +35,7 @@ const mfOptions = convertV4MiniflareOptions({
   durableObjects: { HUB: { className: 'CheckinHub', useSQLite: true } },
   outboundService: async request => {
     const url = new URL(request.url);
-    remoteRequests.push({ host: url.hostname, path: url.pathname, method: request.method, cookie: request.headers.get('cookie'), authorization: request.headers.get('authorization'), userAgent: request.headers.get('user-agent') });
+    remoteRequests.push({ host: url.hostname, path: url.pathname, method: request.method, cookie: request.headers.get('cookie'), authorization: request.headers.get('authorization'), userAgent: request.headers.get('user-agent'), userId: request.headers.get('new-api-user') });
     if (url.hostname === 'cloudflare-dns.com' && url.pathname === '/dns-query') {
       const ipv6 = ['AAAA', '28'].includes(url.searchParams.get('type'));
       return Response.json({ Status: 0, Question: [{ name: 'example.com', type: ipv6 ? 28 : 1 }], Answer: ipv6 ? [] : [{ name: 'example.com', type: 1, TTL: 300, data: '93.184.216.34' }] });
@@ -46,11 +50,15 @@ const mfOptions = convertV4MiniflareOptions({
     }
     if (url.pathname === '/api/status') return Response.json({ success: true, data: { system_name: 'New API fixture', quota_per_unit: 500000 } });
     const bearerExpected = url.hostname === 'anyrouter.top' || (url.hostname === 'import.example.com' && importAuthType === 'bearer');
-    if (bearerExpected ? request.headers.get('authorization') !== 'Bearer fixture-workers-access-token' || (url.hostname !== 'anyrouter.top' && request.headers.has('cookie')) : !request.headers.get('cookie') || request.headers.has('authorization')) return Response.json({ message: 'unauthorized' }, { status: 401 });
-    if (url.pathname.startsWith('/api/user/') && request.headers.get('new-api-user') !== '123') return Response.json({ message: 'missing user id' }, { status: 401 });
+    const identity = url.hostname === 'import.example.com' && bearerExpected
+      ? importIdentities.get((request.headers.get('authorization') || '').replace(/^Bearer /, ''))
+      : { id: '123', quota: 2500000 };
+    const validBearer = url.hostname === 'import.example.com' ? Boolean(identity) : request.headers.get('authorization') === 'Bearer fixture-workers-access-token';
+    if (bearerExpected ? !validBearer || (url.hostname !== 'anyrouter.top' && request.headers.has('cookie')) : !request.headers.get('cookie') || request.headers.has('authorization')) return Response.json({ message: 'unauthorized' }, { status: 401 });
+    if (url.pathname.startsWith('/api/user/') && request.headers.get('new-api-user') !== identity.id) return Response.json({ message: 'incorrect user id for this credential' }, { status: 401 });
     if (url.pathname === '/balance') return Response.json({ balance: 12.5 });
     if (url.pathname === '/checkin' && request.method === 'POST') { remoteCheckins++; return Response.json({ success: true, message: '签到成功' }); }
-    if (url.pathname === '/api/user/self') return Response.json({ success: true, data: { id: 123, quota: 2500000 } });
+    if (url.pathname === '/api/user/self') return Response.json({ success: true, data: { id: Number(identity.id), quota: identity.quota } });
     if (url.pathname === (url.hostname === 'anyrouter.top' ? '/api/user/sign_in' : '/api/user/checkin')) {
       if (request.method === 'POST') remoteCheckins++;
       return Response.json({ success: true, message: request.method === 'POST' ? '签到成功' : 'checkin supported', data: {} });
@@ -157,6 +165,47 @@ try {
   await mf.unsafeEvictDurableObject('checkin-hub-workers-test', 'CheckinHub', { name: 'main' });
   check((await json(`/api/accounts/${imported.account.id}/poll`, 'POST')).lastStatus === 'ok', 'persisted Bearer account sends Authorization and New-Api-User after eviction');
   check((await json(`/api/accounts/${imported.account.id}/checkin`, 'POST')).lastCheckinStatus === 'ok' && remoteCheckins === beforeImport + 1, 'Bearer check-in sends one authenticated POST');
+  const importHeaders = { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' };
+  const checkImport = async userId => {
+    const query = new URLSearchParams({ baseUrl: 'https://import.example.com' });
+    if (userId !== undefined) query.set('userId', userId);
+    const response = await mf.dispatchFetch(`https://hub.example/api/import/check?${query}`, { headers: importHeaders });
+    assert.ok(response.ok);
+    return response.json();
+  };
+  const secondPreflight = await checkImport('456');
+  check(secondPreflight.exists === false && secondPreflight.siteExists === true, 'different user on an existing site is offered as a new account');
+  check((await checkImport()).exists === false, 'legacy preflight without a user ID never suggests replacing a site account');
+  const firstPreflight = await checkImport('123');
+  check(firstPreflight.exists === true && firstPreflight.accountId === imported.account.id, 'preflight identifies the existing account by site and user ID');
+  const firstBeforeSecondImport = JSON.parse((await raw.exec('SELECT value FROM hub_state WHERE id = 1'))[0].value).accounts.find(account => account.id === imported.account.id);
+  const secondPayload = { name: '同站扩展第二账号', baseUrl: 'https://import.example.com', panelType: 'newapi', adapterId: 'new-api', userId: '456', authType: 'bearer', credential: 'fixture-workers-second-token' };
+  const secondImportResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: importHeaders, body: JSON.stringify(secondPayload) });
+  const secondImport = await secondImportResponse.json();
+  check(secondImportResponse.ok && secondImport.result === 'created' && secondImport.account.id !== imported.account.id, 'extension imports a second user on the same site into a separate account');
+  const secondSavedState = (await raw.exec('SELECT value FROM hub_state WHERE id = 1'))[0].value;
+  const secondSavedAccounts = JSON.parse(secondSavedState).accounts.filter(account => account.baseUrl === secondPayload.baseUrl);
+  check(secondSavedAccounts.length === 2 && secondSavedAccounts.find(account => account.id === imported.account.id).credential === firstBeforeSecondImport.credential && !secondSavedState.includes(secondPayload.credential), 'second-user import preserves the first credential and encrypts the second credential independently');
+  importIdentities.delete(secondPayload.credential);
+  secondPayload.credential = 'fixture-workers-second-token-rotated';
+  importIdentities.set(secondPayload.credential, { id: '456', quota: 4500000 });
+  const secondUpdateResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: importHeaders, body: JSON.stringify(secondPayload) });
+  const secondUpdate = await secondUpdateResponse.json();
+  check(secondUpdateResponse.ok && secondUpdate.result === 'updated' && secondUpdate.account.id === secondImport.account.id, 're-importing the second user updates only that user instead of the first site match');
+  const secondUpdatedAccounts = JSON.parse((await raw.exec('SELECT value FROM hub_state WHERE id = 1'))[0].value).accounts.filter(account => account.baseUrl === secondPayload.baseUrl);
+  check(secondUpdatedAccounts.length === 2 && secondUpdatedAccounts.find(account => account.id === imported.account.id).credential === firstBeforeSecondImport.credential && secondUpdatedAccounts.find(account => account.id === secondImport.account.id).credential !== secondSavedAccounts.find(account => account.id === secondImport.account.id).credential, 'credential rotation changes only the matching account and creates no duplicates');
+  check((await checkImport('456')).accountId === secondImport.account.id, 'second-user preflight returns the second account rather than the first site match');
+  await mf.unsafeEvictDurableObject('checkin-hub-workers-test', 'CheckinHub', { name: 'main' });
+  const firstAfterEviction = await json(`/api/accounts/${imported.account.id}/poll`, 'POST');
+  const secondAfterEviction = await json(`/api/accounts/${secondImport.account.id}/poll`, 'POST');
+  check(firstAfterEviction.lastStatus === 'ok' && firstAfterEviction.balanceRaw === 2500000 && secondAfterEviction.lastStatus === 'ok' && secondAfterEviction.balanceRaw === 4500000, 'both users retain their own credentials and balances after Durable Object eviction');
+  const beforeMultiUserPosts = remoteRequests.length;
+  const beforeMultiUserCheckins = remoteCheckins;
+  const firstUserCheckin = await json(`/api/accounts/${imported.account.id}/checkin`, 'POST');
+  const secondUserCheckin = await json(`/api/accounts/${secondImport.account.id}/checkin`, 'POST');
+  const multiUserPosts = remoteRequests.slice(beforeMultiUserPosts).filter(request => request.host === 'import.example.com' && request.method === 'POST');
+  check(firstUserCheckin.lastCheckinStatus === 'ok' && secondUserCheckin.lastCheckinStatus === 'ok' && remoteCheckins === beforeMultiUserCheckins + 2 && multiUserPosts.length === 2 && multiUserPosts[0].userId === '123' && multiUserPosts[0].authorization === 'Bearer fixture-workers-access-token' && multiUserPosts[1].userId === '456' && multiUserPosts[1].authorization === 'Bearer fixture-workers-second-token-rotated', 'each persisted user signs in once using its own user ID and credential');
+  await json(`/api/accounts/${secondImport.account.id}`, 'DELETE');
   const beforeAnyrouter = remoteCheckins;
   const beforeAnyrouterRequests = remoteRequests.length;
   const anyrouterResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'AnyRouter 协议夹具', baseUrl: 'https://anyrouter.top', panelType: 'newapi', userId: '123', authType: 'bearer', credential: 'fixture-workers-access-token', browserCookie: 'acw_tc=fixture-workers-clearance', browserUserAgent: 'Fixture Workers Browser/1.0' }) });

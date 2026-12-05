@@ -11,6 +11,28 @@ const AUTO_CHECKIN_TAG = '自动签到';
 const TOKEN_PREFIX = 'sphimp_';
 const MAX_IMPORT_RECORDS = 30;
 
+function normalizeUserId(value) {
+  const id = String(value ?? '').trim();
+  return /^\d{1,20}$/.test(id) ? id.replace(/^0+(?=\d)/, '') : '';
+}
+
+function siteOrigin(value) {
+  try {
+    const url = new URL(String(value || '').trim());
+    return ['http:', 'https:'].includes(url.protocol) && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password ? url.origin : '';
+  } catch { return ''; }
+}
+
+function matchingSiteAccounts(accounts, baseUrl) {
+  const origin = siteOrigin(baseUrl);
+  return origin ? accounts.filter(account => siteOrigin(account.baseUrl) === origin) : [];
+}
+
+function matchingIdentity(accounts, userId) {
+  const id = normalizeUserId(userId);
+  return id ? accounts.filter(account => account.panelType !== 'generic' && normalizeUserId(account.userId) === id) : [];
+}
+
 const importRateBuckets = new Map();
 let importChain = Promise.resolve();
 
@@ -81,6 +103,8 @@ export async function verifyImportedAccount(account) {
   try { statusData = await call(account, '/api/status', 'GET', 'public'); } catch {}
   const self = await call(account, '/api/user/self', 'GET', 'newapi');
   if (self?.success === false) throw new Error(self?.message || '站点返回登录失败');
+  const verifiedUserId = normalizeUserId(self?.data?.id);
+  if (!verifiedUserId || verifiedUserId !== normalizeUserId(account.userId)) throw new Error('登录账号与用户 ID 不一致，请重新扫描当前登录账号');
   const rawBalance = readRemainingQuota(self);
   if (rawBalance === undefined) throw new Error(self?.message || '登录验证失败：余额响应中没有 data.quota');
   const statusHint = JSON.stringify(statusData).match(/"(checkin[_-]?enabled|checkinEnabled|sign[_-]?in[_-]?enabled)"\s*:\s*(true|1)/i);
@@ -108,7 +132,7 @@ export function buildImportPayload(body = {}) {
     baseUrl,
     panelType: body.panelType === 'generic' ? 'generic' : 'newapi',
     adapterId: knownAdapter,
-    userId: String(body.userId || '').replace(/\D/g, '').slice(0, 20),
+    userId: normalizeUserId(body.userId),
     authType,
     browserCookie: authType === 'bearer' ? normalizeBrowserCookie(body.browserCookie) : '',
     browserUserAgent: normalizeBrowserUserAgent(body.browserUserAgent),
@@ -155,9 +179,15 @@ export function installImportRoutes(app, adminAuth) {
   }
 
   app.get('/api/import/check', importAuth, (req, res) => {
-    const baseUrl = String(req.query.baseUrl || '').trim().replace(/\/+$/, '');
-    const account = readStore().accounts.find(x => x.baseUrl === baseUrl);
-    res.json({ exists: Boolean(account), name: account?.name || null });
+    const accounts = matchingSiteAccounts(readStore().accounts, req.query.baseUrl);
+    const matches = matchingIdentity(accounts, req.query.userId);
+    const account = matches.length === 1 ? matches[0] : null;
+    res.json({
+      exists: Boolean(account), name: account?.name || null,
+      accountId: account?.id || null, userId: account ? normalizeUserId(account.userId) : null,
+      siteExists: accounts.length > 0, siteAccountCount: accounts.length,
+      conflict: matches.length > 1 || accounts.some(item => item.panelType === 'generic')
+    });
   });
 
   app.post('/api/import/account', importAuth, async (req, res) => {
@@ -170,7 +200,8 @@ export function installImportRoutes(app, adminAuth) {
     if (!payload.baseUrl) return res.status(400).json({ error: '缺少站点地址' });
     try {
       const parsed = new URL(payload.baseUrl);
-      if (!['https:', 'http:'].includes(parsed.protocol) || parsed.pathname !== '/') return res.status(400).json({ error: '站点地址必须是根地址，例如 https://api.example.com' });
+      if (!siteOrigin(payload.baseUrl)) return res.status(400).json({ error: '站点地址必须是根地址，例如 https://api.example.com' });
+      payload.baseUrl = parsed.origin;
       await safeUrl(payload.baseUrl, '/');
     } catch (error) {
       return res.status(400).json({ error: `站点地址无效：${error.message}` });
@@ -186,7 +217,7 @@ export function installImportRoutes(app, adminAuth) {
     };
     let verification;
     try {
-      if (payload.adapterId) {
+      if (payload.adapterId && !['new-api', 'one-api'].includes(payload.adapterId)) {
         // 声明式/自定义 adapter：用适配器自身的余额实现做导入验证。
         const adapter = getRegistry().get(payload.adapterId);
         if (adapter.auth !== 'configurable' && adapter.auth !== payload.authType) {
@@ -207,8 +238,11 @@ export function installImportRoutes(app, adminAuth) {
         try {
           resolve(mutateStore(db => {
             const now = new Date().toISOString();
-            const old = db.accounts.find(x => x.baseUrl === payload.baseUrl);
-            if (old?.panelType === 'generic') return { result: 'conflict', message: '该地址已存在自定义 JSON API 站点，未覆盖' };
+            const siteAccounts = matchingSiteAccounts(db.accounts, payload.baseUrl);
+            if (siteAccounts.some(account => account.panelType === 'generic')) return { result: 'conflict', message: '该地址已存在自定义 JSON API 站点，未覆盖' };
+            const matches = matchingIdentity(siteAccounts, payload.userId);
+            if (matches.length > 1) return { result: 'conflict', message: '该站点的同一用户 ID 已有多条记录，请先在积分台整理重复账号' };
+            const old = matches[0];
             const shared = {
               name: payload.name || old?.name || payload.baseUrl.replace(/^https?:\/\//, ''),
               userId: payload.userId || old?.userId || '',
@@ -262,6 +296,10 @@ export function installImportRoutes(app, adminAuth) {
       });
     });
     if (outcome.error) return res.status(400).json({ error: outcome.error });
+    if (outcome.result === 'conflict') {
+      recordImport(payload.name || payload.baseUrl, payload.baseUrl, 'conflict', outcome.message);
+      return res.status(409).json({ error: outcome.message, result: 'conflict' });
+    }
 
     recordImport(outcome.account.name, payload.baseUrl, outcome.result, verification.balance);
     mutateStore(db => { if (db.importToken) db.importToken.lastUsedAt = new Date().toISOString(); });
@@ -271,7 +309,7 @@ export function installImportRoutes(app, adminAuth) {
       existed: outcome.result !== 'created',
       autoTagged: Boolean(outcome.autoTagged),
       verification: { balance: verification.balance, checkinSupported: verification.checkinSupported },
-      account: { id: outcome.account.id, name: outcome.account.name, adapterId: outcome.account.adapterId }
+      account: { id: outcome.account.id, name: outcome.account.name, userId: outcome.account.userId, adapterId: outcome.account.adapterId }
     });
   });
 

@@ -1,8 +1,8 @@
 {
   "source": "https://github.com/fox988r/checkin-hub",
   "commit": "1c5f9549abadbf4e37caa527f75549d23f57b58e",
-  "portVersion": "1.0.2-cf.1",
-  "extensionVersion": "1.0.5",
+  "portVersion": "1.0.3-cf.1",
+  "extensionVersion": "1.0.6",
   "verificationDate": "2026-12-05",
   "timeZone": "Asia/Shanghai",
   "unchangedOriginalFiles": [
@@ -91,7 +91,7 @@
   ],
   "frontendFiles": {
     "public/app.js": {
-      "sha256": "7a9cd57d1b8122ade2f58e7b55081eeec498ad1389739590ed9a205644434753",
+      "sha256": "7fe4ce9a9033859cf2359683895463864dc29aa176f3db608d886581bfdd3736",
       "identicalToUpstream": false
     },
     "public/style.css": {
