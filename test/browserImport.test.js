@@ -55,6 +55,20 @@ const credential = 'session=MTc0NjcxNTIyNnx6ExampleCookieValueDoNotLog';
 const authHeaders = { 'content-type': 'application/json', authorization: `Bearer ${token}` };
 const goodPayload = { name: '糖糕站', baseUrl: 'https://example.com', panelType: 'newapi', userId: '42', credential };
 
+test('AgentRouter import verifies only identity and balance, never probes a check-in endpoint or auto-enables login', async () => {
+  remoteRequests.length = 0;
+  const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, baseUrl: 'https://ps.air-outer.com', loginUsername: 'not-imported', loginPassword: 'not-imported', loginRewardEnabled: true }) });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  assert.equal(response.body.verification.checkinMode, 'login');
+  assert.equal(response.body.verification.checkinSupported, false);
+  assert.equal(response.body.autoTagged, false);
+  assert.ok(remoteRequests.every(r => r.method === 'GET' && ['/api/status', '/api/user/self'].includes(r.path)));
+  const account = readStore().accounts.find(a => a.id === response.body.account.id);
+  assert.equal(account.loginPassword, undefined);
+  assert.equal(account.loginRewardEnabled, undefined);
+  assert.ok(!account.tags.includes('自动签到'));
+});
+
 test('import rejects missing and invalid tokens', async () => {
   const missing = await callApi('/api/import/account', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(goodPayload) });
   assert.equal(missing.status, 401);

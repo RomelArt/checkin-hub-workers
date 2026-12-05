@@ -2,7 +2,8 @@
 // 支持 Cookie / Bearer + New-Api-User 头、/api/user/self 余额、
 // /api/user/checkin 签到、/api/status 汇率配置）。
 import { call, classifyCheckin, findConfig, formatQuota, readRemainingQuota } from '../src/runner.js';
-import { newApiCheckinPath } from '../src/newApiProtocol.js';
+import { isLoginRewardSite, newApiCheckinPath } from '../src/newApiProtocol.js';
+import { performLoginReward } from '../src/loginReward.js';
 
 function isPanelStatus(status) {
   if (!status || status.status !== 200 || !status.data || typeof status.data !== 'object') return false;
@@ -43,6 +44,7 @@ const adapter = {
 
   // 只读探测签到能力：绝不用 POST 触发签到。
   async getCheckinStatus(ctx) {
+    if (isLoginRewardSite(ctx.baseUrl)) return { supported: false, mode: 'login-reward', checkedToday: null, evidence: '该站点通过重新登录领取每日奖励' };
     const probe = await ctx.fetchJson(newApiCheckinPath(ctx.baseUrl), { auth: true, headers: { 'new-api-user': String(ctx.userId || '') } }).catch(() => ({ status: 0 }));
     if (probe.status === 200 && probe.data && typeof probe.data === 'object') {
       return { supported: true, checkedToday: null, evidence: 'checkin endpoint answered a read-only GET' };
@@ -71,6 +73,7 @@ const adapter = {
   },
 
   async checkin(ctx) {
+    if (isLoginRewardSite(ctx.baseUrl)) throw new Error('该站点通过重新登录领取每日奖励，请在账号设置配置并启用');
     const data = await ctx.fetchJson(newApiCheckinPath(ctx.baseUrl), { method: 'POST', headers: { 'new-api-user': String(ctx.userId || '') } });
     return classifyCheckin(data.data ?? data);
   },
@@ -79,6 +82,12 @@ const adapter = {
   // 继续经由 runner 的 call()（safeUrl + SSRF 防护 + 401 判定）执行。
   async run(_ctx, account, action) {
     if (!account.userId) throw new Error('请填写用户 ID');
+    if (action === 'checkin' && isLoginRewardSite(account.baseUrl)) {
+      if (_ctx?.dryRun) throw new Error('dry-run：已拦截每日奖励登录请求');
+      const result = await performLoginReward(account);
+      const quotaPerUnit = Number(findConfig(result.config, ['quota_per_unit', 'quotaPerUnit', 'QuotaPerUnit'])) || 500000;
+      return { balance: formatQuota(result.rawBalance, result.config, account.currency || 'auto'), rawBalance: result.rawBalance, quotaPerUnit, checkin: result.checkin };
+    }
     if (!account.credential) throw new Error('请填写登录凭据（Cookie 或 Bearer Token）');
     let checkin;
     if (action === 'checkin') checkin = classifyCheckin(await call(account, newApiCheckinPath(account.baseUrl), 'POST', 'newapi'));

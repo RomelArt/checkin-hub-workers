@@ -8,6 +8,7 @@ import { classifyFailure } from '../adapters/failures.js';
 import { notifySafe } from '../notifiers/registry.js';
 import { browserSessionHeaders } from './browserSession.js';
 import { anyRouterChallengeCookie, mergeAnyRouterCookies } from './anyrouterChallenge.js';
+import { isLoginRewardSite, loginRewardReady } from './newApiProtocol.js';
 
 const failureStreaks = new Map();
 export const DEFAULT_BROWSER_USER_AGENT = 'Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36 Edg/136.0.0.0';
@@ -499,6 +500,9 @@ async function runAccountUnlocked(id, action = 'poll') {
   const originalCredential = account.credential;
   const originalRefreshCookie = account.refreshCookie;
   const originalBrowserCookie = account.browserCookie;
+  const loginRewardRun = action === 'checkin' && account.panelType !== 'generic' && isLoginRewardSite(account.baseUrl);
+  const loginSessionFields = ['baseUrl', 'userId', 'panelType', 'adapterId', 'credential', 'authType', 'authTypeVerified', 'headerName', 'browserCookie', 'browserUserAgent', 'refreshCookie', 'loginUsername', 'loginPassword', 'loginRewardEnabled', 'enabled'];
+  const originalLoginSession = Object.fromEntries(loginSessionFields.map(field => [field, account[field]]));
   const previousBalanceRaw = account.balanceRaw;
   const startedAt = new Date().toISOString();
   let run;
@@ -535,6 +539,11 @@ async function runAccountUnlocked(id, action = 'poll') {
     account.lastError = error.message;
     account.lastErrorKind = kind;
     account.lastCheckedAt = new Date().toISOString();
+    if (action === 'checkin') {
+      account.lastCheckinAt = account.lastCheckedAt;
+      account.lastCheckinStatus = 'error';
+      account.lastCheckinMessage = error.message;
+    }
     const streak = (failureStreaks.get(id) || 0) + 1;
     failureStreaks.set(id, streak);
     run = { id: crypto.randomUUID(), accountId: id, action, status: 'error', errorKind: kind, message: error.message, startedAt };
@@ -544,7 +553,8 @@ async function runAccountUnlocked(id, action = 'poll') {
   }
   return mutateStore(latest => {
     const saved = latest.accounts.find(x => x.id === id);
-    if (saved) {
+    const loginSessionUnchanged = saved && loginSessionFields.every(field => saved[field] === originalLoginSession[field]);
+    if (saved && (!loginRewardRun || loginSessionUnchanged)) {
       for (const field of ['balance', 'balanceRaw', 'quotaPerUnit', 'detectedType', 'adapterId', 'lastStatus', 'lastError', 'lastErrorKind', 'lastCheckedAt', 'lastCheckinAt', 'lastCheckinStatus', 'lastCheckinMessage']) {
         if (Object.hasOwn(account, field)) saved[field] = account[field];
       }
@@ -553,9 +563,15 @@ async function runAccountUnlocked(id, action = 'poll') {
           billing: 'call', price: saved.modelPrice.price, priceUnit: saved.modelPrice.priceUnit
         });
       }
-      if (account.browserCookie !== originalBrowserCookie && saved.browserCookie === originalBrowserCookie && saved.credential === originalCredential && saved.baseUrl === account.baseUrl && saved.authType === account.authType && saved.userId === account.userId) saved.browserCookie = account.browserCookie;
-      if (account.credential !== originalCredential && saved.credential === originalCredential) saved.credential = account.credential;
-      if (account.refreshCookie !== originalRefreshCookie && saved.refreshCookie === originalRefreshCookie) saved.refreshCookie = account.refreshCookie;
+      if (loginRewardRun) {
+        if (loginSessionUnchanged) {
+          for (const field of ['credential', 'authType', 'authTypeVerified', 'headerName', 'browserCookie', 'refreshCookie']) saved[field] = account[field];
+        }
+      } else {
+        if (account.browserCookie !== originalBrowserCookie && saved.browserCookie === originalBrowserCookie && saved.credential === originalCredential && saved.baseUrl === account.baseUrl && saved.authType === account.authType && saved.userId === account.userId) saved.browserCookie = account.browserCookie;
+        if (account.credential !== originalCredential && saved.credential === originalCredential) saved.credential = account.credential;
+        if (account.refreshCookie !== originalRefreshCookie && saved.refreshCookie === originalRefreshCookie) saved.refreshCookie = account.refreshCookie;
+      }
     }
     latest.runs.unshift(run);
     latest.runs = latest.runs.slice(0, 5000);
@@ -574,7 +590,7 @@ export function shouldPoll(account, pollTags = []) {
 
 export async function runAll(action = 'poll') {
   const db = readStore();
-  const ids = db.accounts.filter(account => shouldPoll(account, db.pollTags || [])).map(x => x.id);
+  const ids = db.accounts.filter(account => shouldPoll(account, db.pollTags || []) && (action !== 'checkin' || !isLoginRewardSite(account.baseUrl) || account.panelType === 'generic' || loginRewardReady(account))).map(x => x.id);
   const results = [];
   for (const id of ids) {
     try { results.push({ status: 'fulfilled', value: await runAccount(id, action) }); }

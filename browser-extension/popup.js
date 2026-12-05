@@ -212,14 +212,15 @@ function probeInPage(hubOrigin, limits = {}) {
       }
     }
     self ||= { status: 0, data: null, error: '整站扫描达到时间上限' };
+    const loginReward = location.origin === 'https://ps.air-outer.com';
     const checkinPath = /^https?:\/\/anyrouter\.top(?::\d+)?$/i.test(location.origin) ? '/api/user/sign_in' : '/api/user/checkin';
-    const checkin = await getJSON(checkinPath, authHeaders);
+    const checkin = loginReward ? null : await getJSON(checkinPath, authHeaders);
     // 未识别面板时做通用发现：只读 GET，绝不 POST/PUT/PATCH。
     const looksPanel = status.status === 200 && status.data?.data && typeof status.data.data === 'object'
       && ['system_name', 'version', 'start_time', 'quota_per_unit'].some(key => key in status.data.data);
     const looksUser = hasUser(self);
     let discovery = null;
-    if (!looksPanel && !looksUser) {
+    if (!loginReward && !looksPanel && !looksUser) {
       discovery = await discoverInPage(getJSON);
     }
     // 失败响应可能回显请求值；返回前隐藏所有已尝试令牌。
@@ -448,7 +449,8 @@ async function importSelected() {
       if (response.status !== 200) throw new Error(response.data.error || `导入失败 HTTP ${response.status}`);
       const label = response.data.result === 'created' ? '已加入' : '已更新登录态';
       const balance = response.data.verification?.balance ? `，余额 ${response.data.verification.balance}` : '';
-      $('#importStatus').textContent = `${site.name}（账号 ID ${site.userId}）${label}${balance}`;
+      const nextStep = site.checkinMode === 'login' ? '；请在积分台编辑该账号，配置用户名和密码以启用每日登录奖励。' : '';
+      $('#importStatus').textContent = `${site.name}（账号 ID ${site.userId}）${label}${balance}${nextStep}`;
       site.imported = true;
       scanResults.delete(origin);
     } catch (error) {

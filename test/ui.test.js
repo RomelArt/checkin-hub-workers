@@ -3,11 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 
-test('account form uses the visible panel authentication and preserves blank credentials', () => {
-  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+function accountFormConverter(source) {
+  const urlHelper = source.slice(source.indexOf('function isLoginRewardUrl('), source.indexOf('\nfunction toggleFields('));
   const start = source.indexOf('function accountFormValues(');
   const end = source.indexOf("\n$('#accountForm').onsubmit", start);
-  const convert = vm.runInNewContext(`${source.slice(start, end)}\naccountFormValues;`);
+  return vm.runInNewContext(`${urlHelper}\n${source.slice(start, end)}\naccountFormValues;`, { URL });
+}
+
+test('account form uses the visible panel authentication and preserves blank credentials', () => {
+  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const convert = accountFormConverter(source);
   const cookie = convert({ panelType: 'auto', authType: 'bearer', newapiAuthType: 'cookie', credential: '', genericCredential: 'hidden-token' });
   assert.equal(cookie.authType, 'cookie');
   assert.equal(cookie.credential, '');
@@ -19,6 +24,57 @@ test('account form uses the visible panel authentication and preserves blank cre
   const generic = convert({ panelType: 'generic', authType: 'header', newapiAuthType: 'cookie', credential: 'hidden-cookie', genericCredential: 'custom-token' });
   assert.equal(generic.authType, 'header');
   assert.equal(generic.credential, 'custom-token');
+});
+
+test('login reward form scopes password transmission and converts checkbox values', () => {
+  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const convert = accountFormConverter(source);
+  const fields = { panelType: 'newapi', baseUrl: 'https://ps.air-outer.com/', loginUsername: 'second-user', loginPassword: '', loginRewardEnabled: 'on' };
+  const enabled = convert(fields);
+  assert.equal(enabled.loginRewardEnabled, true);
+  assert.equal(enabled.clearLoginPassword, false);
+  assert.equal(enabled.loginPassword, '', 'blank password remains blank for server-side preservation');
+  assert.equal(convert({ ...fields, loginRewardEnabled: undefined }).loginRewardEnabled, false);
+  const cleared = convert({ ...fields, loginPassword: 'new-password', clearLoginPassword: 'on' });
+  assert.equal(cleared.loginRewardEnabled, false);
+  assert.equal(cleared.clearLoginPassword, true);
+  assert.equal(cleared.loginPassword, '');
+  for (const overrides of [{ baseUrl: 'https://example.com' }, { baseUrl: 'http://ps.air-outer.com' }, { baseUrl: 'https://ps.air-outer.com:444' }, { baseUrl: 'https://ps.air-outer.com/console' }, { panelType: 'generic' }]) {
+    const result = convert({ ...fields, loginPassword: 'must-not-send', ...overrides });
+    for (const key of ['loginUsername', 'loginPassword', 'loginRewardEnabled', 'clearLoginPassword']) assert.equal(key in result, false);
+  }
+});
+
+test('editing a login reward account never prefills its password and restores its enabled checkbox', () => {
+  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('window.edit ='), source.indexOf('\nwindow.run ='));
+  const fields = { loginPassword: { value: '' }, loginUsername: { value: '' }, loginRewardEnabled: { type: 'checkbox', checked: false }, newapiAuthType: { value: '' } };
+  const form = { elements: fields, reset() {} };
+  const nodes = { '#accountForm': form, '#accountSaveError': { textContent: '' }, '#editor': { showModal() {} } };
+  const context = { window: {}, $: selector => nodes[selector], toggleFields() {}, accounts: [{ id: 'second', loginUsername: 'second-user', loginPassword: 'should-never-render', loginRewardEnabled: true, authType: 'cookie' }] };
+  vm.runInNewContext(code, context);
+  context.window.edit('second');
+  assert.equal(fields.loginPassword.value, '');
+  assert.equal(fields.loginUsername.value, 'second-user');
+  assert.equal(fields.loginRewardEnabled.checked, true);
+});
+
+test('batch check-in skips unconfigured login rewards while still processing configured accounts', async () => {
+  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('async function runBatch('), source.indexOf("\n$('#pollAll').onclick"));
+  const progress = { textContent: '' }, calls = [], alerts = [];
+  const accounts = [{ id: 'pending', name: '未配置', checkinMode: 'login', loginRewardConfigured: false }, { id: 'ready', name: '已配置', checkinMode: 'login', loginRewardConfigured: true }, { id: 'regular', name: '普通站', checkinMode: 'endpoint' }];
+  const runBatch = vm.runInNewContext(`${code}\nrunBatch;`, { accounts, activeFilter: '', $: () => progress, alert: message => alerts.push(message), api: async url => { calls.push(url); return { lastStatus: 'ok' }; }, load: async () => {} });
+  const button = { textContent: '批量签到', disabled: false };
+  await runBatch('checkin', button);
+  assert.deepEqual(calls, ['/api/accounts/ready/checkin', '/api/accounts/regular/checkin']);
+  assert.match(progress.textContent, /成功 2 个.*已跳过 1 个/);
+  assert.equal(accounts.length, 3, 'filtering must not remove saved accounts');
+  calls.length = 0;
+  await runBatch('poll', button);
+  assert.equal(calls.length, 3, 'balance refresh remains available for all accounts');
+  assert.equal(button.disabled, false);
+  assert.deepEqual(alerts, []);
 });
 
 test('add-site action clears the previous edit id', () => {

@@ -22,6 +22,54 @@ async function save(payload) {
 }
 const fields = { name: '测试账号', baseUrl: 'https://example.com', panelType: 'newapi', userId: '42' };
 
+test('password login reward configuration is encrypted, masked, isolated, and explicitly enabled', async () => {
+  const config = { ...fields, baseUrl: 'https://ps.air-outer.com', loginUsername: 'fixture-first-user', loginPassword: 'fixture first password ', loginRewardEnabled: true, credential: 'session=old-first' };
+  const first = await save(config);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const second = await save({ ...config, userId: '43', loginUsername: 'fixture-second-user', loginPassword: 'fixture-second-password', credential: 'session=old-second' });
+  assert.equal(second.status, 200);
+  const original = readStore().accounts.find(a => a.id === first.body.id);
+  assert.equal(decrypt(original.loginPassword), config.loginPassword);
+  assert.notEqual(original.loginPassword, config.loginPassword);
+  assert.ok(original.tags.includes('自动签到'));
+  assert.ok(readStore().pollTags.includes('自动签到'));
+  const dashboard = await (await fetch(`${base}/api/dashboard`, { headers: { cookie } })).json();
+  const view = dashboard.accounts.find(a => a.id === first.body.id);
+  assert.equal(view.checkinMode, 'login');
+  assert.equal(view.loginRewardConfigured, true);
+  assert.equal(view.hasLoginPassword, true);
+  assert.equal('loginPassword' in view, false);
+  assert.ok(!JSON.stringify(dashboard).includes(config.loginPassword));
+  await save({ ...config, id: first.body.id, loginPassword: '', name: '仅改名称' });
+  assert.equal(readStore().accounts.find(a => a.id === first.body.id).loginPassword, original.loginPassword);
+  const changed = await save({ ...config, id: first.body.id, loginUsername: 'other-user', loginPassword: '' });
+  assert.equal(changed.status, 400);
+  assert.equal(readStore().accounts.find(a => a.id === first.body.id).loginPassword, original.loginPassword);
+  const cleared = await save({ ...config, id: first.body.id, loginPassword: '', clearLoginPassword: true });
+  assert.equal(cleared.status, 200);
+  const updated = readStore().accounts.find(a => a.id === first.body.id);
+  assert.equal(updated.loginPassword, '');
+  assert.equal(updated.loginRewardEnabled, false);
+  assert.equal(decrypt(readStore().accounts.find(a => a.id === second.body.id).loginPassword), 'fixture-second-password');
+});
+
+test('login reward settings cannot retain passwords when site or account identity changes', async () => {
+  const config = { ...fields, baseUrl: 'https://ps.air-outer.com', loginUsername: 'fixture-user', loginPassword: 'fixture-password', loginRewardEnabled: true };
+  for (const baseUrl of ['http://ps.air-outer.com', 'https://ps.air-outer.com.evil.example', 'https://example.com', 'https://ps.air-outer.com/path']) {
+    const response = await save({ ...config, baseUrl });
+    assert.equal(response.status, 400, baseUrl);
+  }
+  const created = await save(config);
+  const changedUser = await save({ ...config, id: created.body.id, userId: '43', loginPassword: '' });
+  assert.equal(changedUser.status, 400);
+  const changedSite = await save({ ...fields, id: created.body.id, loginRewardEnabled: false });
+  assert.equal(changedSite.status, 200);
+  const account = readStore().accounts.find(a => a.id === created.body.id);
+  assert.equal(account.loginPassword, '');
+  assert.equal(account.loginUsername, '');
+  assert.equal(account.loginRewardEnabled, false);
+});
+
 test('new panel accounts default to cookie and normalize a copied Cookie header', async () => {
   const response = await save({ ...fields, credential: ' Cookie: session=fixture-cookie ' });
   assert.equal(response.status, 200);

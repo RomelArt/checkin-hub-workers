@@ -1,0 +1,375 @@
+
+> checkin-hub-workers@1.1.0-cf.1 test
+> npm run test:upstream && npm run test:storage && npm run build && npm run test:workers
+
+
+> checkin-hub-workers@1.1.0-cf.1 test:upstream
+> node --test test/*.test.js
+
+✔ password login reward configuration is encrypted, masked, isolated, and explicitly enabled (258.2873ms)
+✔ login reward settings cannot retain passwords when site or account identity changes (109.6907ms)
+✔ new panel accounts default to cookie and normalize a copied Cookie header (9.7802ms)
+✔ editing a bearer account without credentials preserves its encrypted login token (34.1684ms)
+✔ switching authentication requires a new credential and leaves the previous account intact on failure (44.1024ms)
+✔ legacy mislabeled cookies display as cookie and can be saved without replacing the secret (20.5129ms)
+✔ health reports a deployable application version without requiring a session (5.2808ms)
+✔ manual edits preserve encrypted browser session only for unchanged identity and empty credentials (110.274ms)
+✔ account action responses hide both primary and supplemental encrypted credentials (37.5468ms)
+✔ registry ships built-in adapters and validates their shape (7.931ms)
+✔ matching picks the highest scoring adapter with confidence and reasons (1.3482ms)
+✔ one-api never ties with new-api on the same protocol shape (1.6801ms)
+✔ low scores resolve to unknown instead of guessing (29.0279ms)
+✔ a tied top score returns ambiguous instead of blindly picking one (1.1895ms)
+✔ adapter match crashes are contained and scored as zero (0.937ms)
+✔ declarative adapters can register through the normal path (2.8915ms)
+✔ dry-run context blocks every write method but allows reads (51.1062ms)
+✔ failures are classified instead of collapsing into one error (1.1693ms)
+✔ New API adapter context preserves same-origin browser session alongside Bearer (68.8001ms)
+✔ legacy newapi accounts run through the new-api adapter without migration (17.1837ms)
+✔ legacy generic accounts keep their balance field and divisor semantics (3.94ms)
+✔ check-in still classifies business results through the adapter path (20.6104ms)
+✔ run failures carry a failure kind instead of a bare error (3.8956ms)
+✔ new-api adapter exposes read-only capability probes over the context (6.0288ms)
+✔ generic-json adapter reads configured fields over the context (12.2318ms)
+✔ legacy New API forms mislabeled session Cookies as bearer without breaking existing accounts (23.6652ms)
+✔ New API Bearer credentials preserve JWT and base64 padding and explicit verified modes (33.7114ms)
+✔ New API context balance and check-in include Bearer and the user ID (8.1748ms)
+✔ AnyRouter known challenge retries a GET once with merged Cookie and preserves its headers (148.0415ms)
+✔ public AnyRouter challenge requests carry no Bearer and preserve session Cookie (2.2548ms)
+✔ AnyRouter repeated and unknown HTML is reported safely without an unbounded retry (3.9565ms)
+✔ Cloudflare and unknown HTML have distinct sanitized error messages (2.0256ms)
+✔ AnyRouter establishes and validates a session with GET before exactly one sign-in POST (2.2729ms)
+✔ AnyRouter never sends sign-in after failed or mismatched account verification (2.8254ms)
+✔ AnyRouter POST verification pages are never retried (3.4264ms)
+✔ runAccount persists renewed browser Cookie without overwriting concurrently edited identity (12.1963ms)
+✔ known AnyRouter challenge computes the cookie using only static data (6.6754ms)
+✔ challenge recognition rejects other origins, cleartext HTTP and embedded credentials (0.3322ms)
+✔ challenge recognition rejects oversized, malformed and unknown templates (2.8614ms)
+✔ cookie merge preserves login state and replaces only allowed WAF response cookies (3.7331ms)
+✔ cookie merge supports combined Set-Cookie while ignoring Expires commas and attributes (0.3487ms)
+✔ duplicate existing cookies preserve the first path-specific session while fresh WAF values still replace old ones (0.5899ms)
+✔ cookie merge removes CRLF and other invalid values without losing valid session cookies (3.5778ms)
+✔ absent headers and invalid challenge values do not introduce or erase cookies (0.2958ms)
+✔ getSetCookie failure falls back to a standard combined header (0.7472ms)
+✔ AgentRouter import verifies only identity and balance, never probes a check-in endpoint or auto-enables login (191.6007ms)
+✔ import rejects missing and invalid tokens (40.1326ms)
+✔ creates a verified browser-import account without storing secrets in plaintext (16.6455ms)
+✔ ignores fields the browser is not allowed to set (10.3121ms)
+✔ re-importing the same site and user ID updates instead of duplicating (11.725ms)
+✔ failed verification saves nothing and keeps the existing credential (10.8556ms)
+✔ newapi imports without a numeric user id are rejected (17.4983ms)
+✔ import refuses plaintext http targets in production mode (21.6224ms)
+✔ import refuses loopback targets even over https (7.7108ms)
+✔ check endpoint reports existing sites without exposing credentials (8.548ms)
+✔ revoked tokens stop working immediately (36.8571ms)
+✔ manual accounts created through the admin API keep working alongside imports (29.109ms)
+✔ confirmed checkin support auto-joins the check-in queue with the tag (28.4104ms)
+✔ unconfirmed checkin support never auto-joins the check-in queue (20.4268ms)
+✔ the auto check-in queue toggle can be turned off and respected (25.3397ms)
+✔ imports record the resolved adapter on the account (0.6799ms)
+✔ Bearer imports retain the authentication mode for verification, balance and check-in (82.6773ms)
+✔ re-import switches Cookie and Bearer credentials together and defaults to Cookie (79.9254ms)
+✔ failed Bearer verification preserves the existing credential and authentication mode (9.4732ms)
+✔ browser import rejects arbitrary authentication modes before contacting the site (9.8244ms)
+✔ Bearer imports preserve browser Cookie and User-Agent for metadata, verification and later check-in (104.7002ms)
+✔ browser import rejects injected headers before upstream requests (6.8127ms)
+✔ HTML and non-JSON check-in responses never confirm capability or trigger a write (7.5567ms)
+✔ two users on the same normalized site keep separate credentials and update only their own account (121.0392ms)
+✔ legacy accounts without a user ID are preserved instead of being overwritten (18.7699ms)
+✔ generic site conflicts return JSON 409 and preserve the original record (18.261ms)
+✔ ambiguous duplicate identities are rejected instead of updating an arbitrary account (47.9667ms)
+✔ stale browser user ID cannot replace another account even with valid credentials (45.6224ms)
+✔ malformed IDs and non-root URLs are rejected without silently selecting another identity (69.6995ms)
+✔ browser session headers are bound to the exact original origin (73.9416ms)
+✔ browser headers reject injection and oversize values without echoing them (0.9319ms)
+✔ declarative configs pass schema validation (1.7765ms)
+✔ declarative configs reject invalid shapes with explicit reasons (1.1838ms)
+✔ declarative adapters match, read balances and classify check-ins (2.4202ms)
+✔ declarative match fails closed when jsonContains tokens are missing (0.3241ms)
+✔ dry-run declarative check-in is blocked before any write request leaves (93.0127ms)
+✔ dedupes tabs by origin and skips non-web and hub pages (2.9208ms)
+✔ extracts numeric user ids from storage without dumping everything (0.6205ms)
+✔ detects a logged-in New API site with balance and checkin state (1.7803ms)
+✔ treats a 404 checkin probe as unconfirmed instead of unsupported (0.777ms)
+✔ reports a recognized panel with a missing user id for manual completion (0.3053ms)
+✔ reports interface authorization failure without claiming the browser login expired (0.3803ms)
+✔ marks non-panel sites as unsupported (0.3625ms)
+✔ formats balances with site quota settings (0.3643ms)
+✔ cleans panel suffixes from site titles (0.7057ms)
+✔ summarizes scan results (0.7712ms)
+✔ unknown sites surface read-only discovery instead of support claims (0.6114ms)
+✔ sites with no discovery hints stay plainly unsupported (0.6667ms)
+✔ user ID mismatch is exposed for correction instead of being labelled an expired session (0.2479ms)
+✔ HTTP 403 JSON message remains visible without making a browser session claim (0.1569ms)
+✔ HTTP 200 with success false and stale user data is not a logged-in account (0.4049ms)
+✔ HTML response is displayed as a page response even when the panel itself is recognized (0.9061ms)
+✔ a browser verification page does not prove the check-in endpoint is usable (0.2497ms)
+✔ Agent Router reports daily login rewards without accepting stale endpoint hints (0.2739ms)
+✔ login reward classification never spreads to lookalike origins (0.2018ms)
+✔ discovery only issues read-only GET requests and classifies candidates (6.2455ms)
+✔ discovery reports unknown endpoints as inconclusive candidates (3.3447ms)
+✔ discovery survives a context that refuses every request (0.9322ms)
+✔ Agent Router scan only reads status and self and never probes a click check-in endpoint (13.8072ms)
+✔ an unrecognized Agent Router response does not trigger generic check-in discovery (2.1422ms)
+✔ extension scan uses the saved hub settings and returns an importable account (36.137ms)
+✔ Agent Router import preserves login reward mode and directs password setup to the hub (11.7433ms)
+✔ extension reports a missing browser injection callback instead of scanning forever (42.0179ms)
+✔ extension catches tab query failures and restores scan controls (49.0844ms)
+✔ repeated scan clicks do not start overlapping tab scans (51.4194ms)
+✔ completed sites are rendered while another site is still waiting (2.4207ms)
+✔ HTML probe failures show a useful reason rather than an empty unsupported result (2.9846ms)
+✔ page probe reads a recognized panel using GET requests only (1.7906ms)
+✔ page probe times out and aborts network requests that never settle (42.9156ms)
+✔ page probe deadline includes response body reads (28.8871ms)
+✔ total page deadline stops additional discovery requests (14.417ms)
+✔ unknown panel discovery is bounded to three concurrent read requests (134.1887ms)
+✔ optional check-in probe timeout preserves a successfully identified account (17.136ms)
+✔ HTTP 200 business authentication failure retries another candidate user ID (2.3317ms)
+✔ verification HTML is distinguished from an expired login and does not cycle user IDs (1.6558ms)
+✔ manual user ID completion supplies a selectable account and preserves server verification (2.6338ms)
+✔ unauthorized account shows the actual reason and permits explicit user ID verification (1.9884ms)
+✔ One API user.token is validated with Bearer and retained only after successful self (1.5976ms)
+✔ session access_token is supported and unvalidated/model keys never become import credentials (1.4977ms)
+✔ working Cookie login takes priority over a stale stored access token (1.2471ms)
+✔ AnyRouter scan only GETs sign_in and does not trigger a real check-in (1.0877ms)
+✔ Bearer import preserves browser Cookie and user agent only in the configured hub payload (8.1445ms)
+✔ Cookie import still reads browser cookies only when user starts import (2.8057ms)
+✔ corrected user ID is revalidated with stored Bearer before import (2.6055ms)
+✔ a second account on the same site is checked by user ID and imported without an overwrite prompt (2.396ms)
+✔ re-importing the same user confirms only that account and cancellation saves nothing (6.5611ms)
+✔ site-only duplicate responses from an older hub cannot authorize an account overwrite (3.0614ms)
+✔ switching the logged-in account after scanning blocks import before hub or Cookie access (2.3331ms)
+✔ verified Bearer identity is rechecked using the same token before duplicate detection (2.9248ms)
+✔ a corrected unverified ID is resolved before checking whether that account already exists (2.248ms)
+✔ manual user ID is tried before stale storage user IDs (1.2299ms)
+✔ import timeout includes response body and restores controls without leaking credentials (52.4742ms)
+✔ manual Authorization formats use exactly the provided Bearer and never fall back to stored credentials (5.5933ms)
+✔ changed tab origin blocks manual Authorization before any network access (0.9029ms)
+✔ multiline or non-Bearer manual values are rejected without sending a request (2.8111ms)
+✔ manual 401 exposes only safe diagnostics and redacts reflected Authorization from response strings (1.3684ms)
+✔ manual request failures redact tokens in error diagnostics without exporting credentials (1.7782ms)
+✔ safe automatic diagnostics distinguish no stored login token from a rejected Bearer (4.5598ms)
+✔ manual verification is read-only, blocks overlapping actions, and makes successful login selectable (9.9474ms)
+✔ failed manual verification restores controls and allows a corrected Authorization retry (8.7687ms)
+✔ gateway ignores the client model and uses polling sites in saved order (2.1039ms)
+✔ gateway extracts input output and cached tokens from JSON and streams (0.6188ms)
+✔ gateway rejects requests when its client key is missing (89.3914ms)
+✔ login reward scope is restricted to the exact HTTPS root and configured encrypted password (53.2069ms)
+✔ daily reward uses one anonymous login POST then validates the new session identity (42.0169ms)
+✔ missing configuration and dry-run cannot submit login or check-in requests (2.0877ms)
+✔ captcha requirements stop before login without attempting a bypass (1.2282ms)
+✔ login and self identity mismatches preserve existing credentials (3.2879ms)
+✔ missing session or quota fails without replacing authentication (3.8143ms)
+✔ only explicit data.checked_in true confirms the reward while verified cookies can rotate (9.0881ms)
+✔ redirects, HTML, JSON failures and network errors never retry login or echo secrets (7.5048ms)
+✔ runner persists fresh cookie auth and clears stale success when reward is unconfirmed (12.4325ms)
+✔ ordinary balance polling never logs in or changes reward success state (10.9964ms)
+✔ two accounts use their own login identities and persist separate sessions (6.9115ms)
+✔ runAll skips unconfigured login reward accounts without any remote requests (1.5836ms)
+✔ concurrent identity, credential or login-setting edits prevent stale session replacement (42.8236ms)
+✔ AnyRouter check-in routing matches only its exact hostname (1.145ms)
+✔ AnyRouter probes remain read-only and check-in sends exactly one POST to sign_in (1.407ms)
+✔ failed AnyRouter writes never fall back to another check-in endpoint (0.7474ms)
+✔ notifiers fan out events and isolate sender failures (5.4968ms)
+✔ notifySafe never rejects even when all senders fail (1.6067ms)
+✔ notify with no senders is a silent no-op (0.2368ms)
+✔ price leaders compare only the same exact model name (19.3995ms)
+✔ quota prices are normalized to dollars before comparison (0.2561ms)
+✔ first scan creates a baseline and later lower price creates one unread alert (1.7632ms)
+✔ reads rotated bearer credentials from refresh responses (34.0024ms)
+✔ refreshes bearer auth for nonstandard expired-login responses (0.4134ms)
+✔ recognizes login pages returned with a misleading HTTP 200 (0.2609ms)
+✔ serializes concurrent balance and check-in runs for the same account (26.4437ms)
+✔ reads nested balance fields (0.625ms)
+✔ recognizes pricing returned by the panel models endpoint (0.8616ms)
+✔ formats New API quota units (0.7518ms)
+✔ classifies check-in business results (1.7514ms)
+✔ formats quota using each site currency settings (29.2454ms)
+✔ supports panels that keep remaining credit in total quota (0.4144ms)
+✔ falls back to New API quota when a custom balance field misses (1.4241ms)
+✔ distinguishes per-call and token model pricing (0.229ms)
+✔ pricing reuses each panel login authentication (0.1299ms)
+✔ pricing can use a dedicated cookie without changing balance auth (0.1189ms)
+✔ direct model API accepts both host and v1 base addresses (24.7283ms)
+✔ only sites with an enabled tag participate in polling (0.2528ms)
+✔ categorizes and keeps only available per-call models (2.5247ms)
+✔ recognizes common token-priced model families (0.3293ms)
+✔ supports custom quota-per-call pricing responses (0.3264ms)
+✔ includes token-priced models in the amount catalog (0.423ms)
+✔ keeps models selectable when the panel has no pricing endpoint (0.2689ms)
+✔ builds the available model list from pricing when v1 models is unauthorized (0.3085ms)
+✔ estimates remaining uses for per-call models (0.5208ms)
+✔ signed login survives server memory resets (1.6089ms)
+✔ gateway statistics count logical requests, switches and rankings (79.1142ms)
+✔ account form uses the visible panel authentication and preserves blank credentials (2.9389ms)
+✔ login reward form scopes password transmission and converts checkbox values (2.1626ms)
+✔ editing a login reward account never prefills its password and restores its enabled checkbox (1.4174ms)
+✔ batch check-in skips unconfigured login rewards while still processing configured accounts (3.6858ms)
+✔ add-site action clears the previous edit id (0.7573ms)
+✔ site cards include a safe external link (0.7384ms)
+✔ expired login hides the stale dashboard (0.3722ms)
+✔ login explicitly sends cookies and shows progress (0.4402ms)
+✔ dashboard accepts accounts without a selected model price (0.3815ms)
+✔ model picker preserves amount billing instead of forcing per-call (0.5399ms)
+✔ model picker never renders models left over from another site (0.5268ms)
+✔ custom bearer accounts can save automatic refresh settings (0.5826ms)
+✔ server browser routes require the admin session (0.5455ms)
+✔ account save reports server validation errors and shows progress (0.4827ms)
+✔ site cards include a real model invocation test (0.3598ms)
+✔ polling is controlled by account tags (0.5043ms)
+✔ tag filter and order controls are available (0.4248ms)
+✔ created tags can be deleted with confirmation (0.5907ms)
+✔ batch actions visibly run tagged sites one by one (0.5274ms)
+✔ run logs distinguish gateway traffic (0.3337ms)
+✔ left navigation opens a real gateway statistics module (1.1533ms)
+✔ left navigation includes filterable run logs (0.5514ms)
+✔ left navigation includes unread per-call price alerts (0.4696ms)
+✔ public invite preview exposes only chosen names and links (0.4465ms)
+✔ browser import panel manages the token lifecycle in the dashboard (0.4697ms)
+✔ site cards and records mark browser-imported accounts (0.2958ms)
+✔ import routes use a dedicated token instead of the admin session (0.3963ms)
+✔ import never triggers check-in and reuses the existing verification helpers (0.3083ms)
+✔ runner dispatches through the adapter registry instead of hardcoding panels (5.1816ms)
+✔ adapters cannot bypass the safe fetch layer (2.9024ms)
+✔ adapter system ships template, declarative example and docs (2.2495ms)
+✔ failure kinds surface in the dashboard and logs (0.8166ms)
+✔ auto check-in queue toggle is exposed with its server settings route (0.7393ms)
+✔ discovery endpoint stays read-only by construction (1.5908ms)
+✔ notifier abstraction exists with a webhook implementation (0.8341ms)
+ℹ tests 230
+ℹ suites 0
+ℹ pass 230
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2632.8701
+
+> checkin-hub-workers@1.1.0-cf.1 test:storage
+> node cf-tests/storage.mjs
+
+PASS SQLite store preserves upstream blank schema
+PASS upstream AES-GCM credential format round-trips
+PASS multi-megabyte Chinese/emoji data survives chunked SQLite storage
+PASS large original JSON store is split into bounded rows
+PASS failed multi-row writes roll back without losing the existing store
+PASS small writes remove obsolete chunks and retain mutateStore behavior
+Storage checks passed: 6
+
+> checkin-hub-workers@1.1.0-cf.1 build
+> npm run prepare:cf && wrangler deploy --dry-run --outdir .build
+
+
+> checkin-hub-workers@1.1.0-cf.1 prepare:cf
+> node scripts/prepare.mjs
+
+Cloudflare adapter preparation: 0 declarative adapter(s).
+
+ ⛅️ wrangler 4.171.0
+────────────────────
+✨ Read 5 files from the assets directory C:\Users\Administrator\Documents\Codex\2026-12-05\new-chat\outputs\checkin-hub-workers\public
+Total Upload: 1306.83 KiB / gzip: 336.39 KiB
+Your Worker has access to the following bindings:
+Binding                                                Resource                  
+env.HUB (CheckinHub)                                   Durable Object            
+env.ASSETS                                             Assets                    
+env.NODE_ENV ("production")                            Environment Variable      
+env.TZ ("Asia/Shanghai")                               Environment Variable      
+env.AUTO_CHECKIN_HOUR ("8")                            Environment Variable      
+env.POLL_INTERVAL_MINUTES ("30")                       Environment Variable      
+env.PRICE_SCAN_INTERVAL_MINUTES ("30")                 Environment Variable      
+
+--dry-run: exiting now.
+
+> checkin-hub-workers@1.1.0-cf.1 test:workers
+> node cf-tests/runtime.mjs && node cf-tests/loginReward-runtime.mjs
+
+PASS original frontend is served
+PASS real Workers runtime health reports the packaged service version
+PASS dashboard requires original session authentication
+PASS wrong password rejected
+PASS original Express login works inside SQLite Durable Object
+PASS session cookie has security attributes
+PASS new database starts empty
+PASS upstream account form API saves encrypted credentials to SQLite
+PASS multiple accounts on the same site are preserved
+PASS dashboard masks stored credentials
+PASS original balance adapter completes in workerd (12.50)
+PASS original check-in adapter sends POST and refreshes balance against an HTTP fixture
+PASS original New API adapter queries status and user quota
+PASS original New API check-in runs successfully against a fixture
+PASS SQLite contains encrypted credential ciphertext
+PASS AsyncLocalStorage isolates different Durable Object databases
+PASS original polling tag configuration works
+PASS account data and session survive Durable Object eviction
+PASS same Cron tick enqueues two polls, two check-ins and price finalization exactly once
+PASS durable alarms drain the queue and execute both automatic check-ins
+PASS scheduler markers survive eviction and prevent duplicate daily check-in
+PASS server browser accurately reports unavailable
+PASS unsupported VNC has an explicit platform message
+PASS upstream log endpoint works
+PASS gateway stays closed without its independent API key
+PASS original browser extension import token can be created
+PASS original extension import settings are retained
+PASS original extension import verifies and saves New API credentials (created)
+PASS extension import probes capability without triggering a check-in
+PASS Bearer import replaces Cookie authentication on the existing account
+PASS Bearer import remains read-only
+PASS Bearer mode and encrypted credential are persisted together
+PASS persisted Bearer account sends Authorization and New-Api-User after eviction
+PASS Bearer check-in sends one authenticated POST
+PASS different user on an existing site is offered as a new account
+PASS legacy preflight without a user ID never suggests replacing a site account
+PASS preflight identifies the existing account by site and user ID
+PASS extension imports a second user on the same site into a separate account
+PASS second-user import preserves the first credential and encrypts the second credential independently
+PASS re-importing the second user updates only that user instead of the first site match
+PASS credential rotation changes only the matching account and creates no duplicates
+PASS second-user preflight returns the second account rather than the first site match
+PASS both users retain their own credentials and balances after Durable Object eviction
+PASS each persisted user signs in once using its own user ID and credential
+PASS AnyRouter import verifies Bearer and probes sign_in without a write
+PASS AnyRouter import resolves one known read-only challenge before verification
+PASS supplemental browser Cookie and renewed challenge are encrypted in SQLite
+PASS import saves the renewed probe Cookie and reuses it after eviction
+PASS AnyRouter browser Cookie and User-Agent survive eviction for one sign_in POST
+PASS expired AnyRouter clearance is renewed by two self GETs before one POST
+PASS account action masks supplemental and primary credentials
+PASS dashboard masks supplemental browser Cookie
+PASS same-origin public metadata carries browser session but no Bearer token
+PASS AnyRouter never posts to the standard checkin route
+PASS runAccount persists renewed clearance across Durable Object eviction
+PASS mismatched AnyRouter identity blocks every sign-in POST
+PASS AnyRouter POST verification page is reported without retrying POST
+PASS extension 1.0.4 Bearer-only payload imports through one server challenge handshake
+PASS legacy extension import persists newly acquired WAF Cookie encrypted
+PASS revoked import token can no longer access import APIs
+PASS account deletion persists alongside extension-imported account
+PASS original statistics endpoint responds
+Workers runtime checks passed: 62
+PASS login-reward fixture authenticates the real Workers API
+PASS password reward configuration preserves two distinct users on the same site
+PASS each login password is independently encrypted in SQLite
+PASS dashboard projects readiness without exposing encrypted or plaintext passwords
+PASS enabling login rewards joins both accounts to automatic processing
+PASS blank password edits preserve the saved password for the same identity
+PASS invalid password reward configuration is rejected without disclosing credentials
+PASS invalid password reward configuration is rejected without disclosing credentials
+PASS invalid password reward configuration is rejected without disclosing credentials
+node:internal/modules/run_main:107
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: each evicted account logs in once and validates its own newly issued session
+    at check (file:///C:/Users/Administrator/Documents/Codex/2026-12-05/new-chat/outputs/checkin-hub-workers/cf-tests/loginReward-runtime.mjs:20:41)
+    at file:///C:/Users/Administrator/Documents/Codex/2026-12-05/new-chat/outputs/checkin-hub-workers/cf-tests/loginReward-runtime.mjs:118:5
+    at process.processTicksAndRejections (node:internal/process/task_queues:104:5) {
+  generatedMessage: false,
+  code: 'ERR_ASSERTION',
+  actual: false,
+  expected: true,
+  operator: '==',
+  diff: 'simple'
+}
+
+Node.js v24.17.0

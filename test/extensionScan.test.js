@@ -24,6 +24,29 @@ function makeProbe(fetch, storage = {}, origin = fixture.origin) {
 function response(data, status = 200) { return { status, text: async () => JSON.stringify(data) }; }
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
+test('Agent Router scan only reads status and self and never probes a click check-in endpoint', async () => {
+  const calls = [];
+  const probe = makeProbe(async (path, options) => {
+    calls.push({ path, method: options.method });
+    if (path === '/api/status') return response(fixture.status.data);
+    if (path === '/api/user/self') return response(fixture.self.data);
+    throw new Error(`Unexpected endpoint: ${path}`);
+  }, {}, 'https://ps.air-outer.com');
+  const result = await probe('https://hub.example');
+  assert.deepEqual(calls, [{ path: '/api/status', method: 'GET' }, { path: '/api/user/self', method: 'GET' }]);
+  assert.equal(result.checkin, null);
+  assert.equal(detectSite(result).checkinMode, 'login');
+  assert.equal(detectSite(result).checkinSupported, false);
+});
+
+test('an unrecognized Agent Router response does not trigger generic check-in discovery', async () => {
+  const calls = [];
+  const probe = makeProbe(async path => { calls.push(path); return response({}); }, {}, 'https://ps.air-outer.com');
+  const result = await probe('https://hub.example');
+  assert.deepEqual(calls, ['/api/status', '/api/user/self']);
+  assert.equal(result.discovery, null);
+});
+
 async function makePopup({ inject, query, fetch, cookies, confirm, timerCap = 35 } = {}) {
   const nodes = new Map();
   const node = selector => {
@@ -95,6 +118,28 @@ test('extension scan uses the saved hub settings and returns an importable accou
   assert.equal(popup.getResults()[0].importable, true);
   assert.match(popup.node('#scanStatus').textContent, /扫描完成.*1 个已登录可用/);
   assert.equal(popup.node('#scanCurrent').disabled, false);
+});
+
+test('Agent Router import preserves login reward mode and directs password setup to the hub', async () => {
+  let payload;
+  const origin = 'https://ps.air-outer.com';
+  const popup = await makePopup({
+    query(_filter, callback) { callback([{ id: 7, url: `${origin}/console` }]); },
+    inject(_request, callback) { callback([{ result: { ...fixture, origin } }]); },
+    cookies: [{ name: 'session', value: 'fixture-agent-router-session' }],
+    fetch: async (url, options) => {
+      if (url.includes('/api/import/check?')) return { status: 200, json: async () => ({ exists: false }) };
+      payload = JSON.parse(options.body);
+      return { status: 200, json: async () => ({ result: 'created', verification: { balance: '$2.00', checkinSupported: false } }) };
+    }
+  });
+  await popup.runScan('current');
+  assert.equal(popup.getResults()[0].checkinMode, 'login');
+  assert.match(popup.node('#results').innerHTML, /每日登录奖励/);
+  await popup.importSelected();
+  assert.equal(payload.checkinSupported, false);
+  assert.equal('loginPassword' in payload, false);
+  assert.match(popup.node('#importStatus').textContent, /积分台编辑该账号.*用户名和密码/);
 });
 
 test('extension reports a missing browser injection callback instead of scanning forever', { timeout: 1000 }, async () => {

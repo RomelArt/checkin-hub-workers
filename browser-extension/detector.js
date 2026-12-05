@@ -85,10 +85,11 @@ export function readCheckinSupport(checkinProbe, statusData) {
 }
 
 export function detectSite(probe) {
+  const loginReward = probe.origin === 'https://ps.air-outer.com';
   const result = {
     origin: probe.origin, name: cleanSiteName(probe.title, probe.origin),
     panelType: 'unsupported', adapter: '', loggedIn: false, userId: probe.userId || '',
-    balance: null, checkinSupported: null, status: 'unsupported', error: '', importable: false,
+    balance: null, checkinMode: loginReward ? 'login' : 'endpoint', checkinSupported: loginReward ? false : null, status: 'unsupported', error: '', importable: false,
     discovery: probe.discovery || null
   };
   const statusIsPanel = isPanelStatus(probe.status);
@@ -130,7 +131,7 @@ export function detectSite(probe) {
       result.status = 'error';
       result.error = `读取用户信息失败：${selfMessage || probe.self?.error || `HTTP ${probe.self?.status}`}`;
     }
-    result.checkinSupported = readCheckinSupport(probe.checkin, probe.status?.data);
+    result.checkinSupported = loginReward ? false : readCheckinSupport(probe.checkin, probe.status?.data);
     return result;
   }
   result.loggedIn = true;
@@ -143,13 +144,13 @@ export function detectSite(probe) {
     result.importable = true;
   }
   result.balance = formatBalance(selfData.quota, probe.status?.data);
-  result.checkinSupported = readCheckinSupport(probe.checkin, probe.status?.data);
+  result.checkinSupported = loginReward ? false : readCheckinSupport(probe.checkin, probe.status?.data);
   return result;
 }
 
 export function describeSite(site) {
   const panelLabel = site.adapter || (site.panelType === 'newapi' ? 'New API Adapter' : '未知站点');
-  const checkin = site.checkinSupported === true ? '可签到' : site.checkinSupported === null ? '签到接口未确认' : '不可签到';
+  const checkin = site.checkinMode === 'login' ? '每日登录奖励 · 需在积分台配置账号密码' : site.checkinSupported === true ? '可签到' : site.checkinSupported === null ? '签到接口未确认' : '不可签到';
   const balance = site.balance ? ` · 余额 ${site.balance}` : '';
   if (site.status === 'ok') return `${panelLabel} · 已登录 · ${checkin}${balance}`;
   if (site.status === 'missing-user-id') return `${panelLabel} · 未自动找到用户 ID 或需要核对，请补填后验证`;

@@ -3,7 +3,7 @@ import { encrypt, mutateStore, readStore } from './store.js';
 import { call, DEFAULT_BROWSER_USER_AGENT, formatQuota, isHtmlResponse, newApiAuthHeaders, readRemainingQuota, safeUrl } from './runner.js';
 import { getRegistry } from '../adapters/registry.js';
 import { createAdapterContext } from '../adapters/context.js';
-import { newApiCheckinPath } from './newApiProtocol.js';
+import { isLoginRewardSite, newApiCheckinPath } from './newApiProtocol.js';
 import { normalizeBrowserCookie, normalizeBrowserUserAgent } from './browserSession.js';
 
 const AUTO_CHECKIN_TAG = '自动签到';
@@ -80,6 +80,7 @@ function rateLimited(ip) {
 // 只做无副作用探测：绝不用 POST 触发签到。GET 404 在部分框架下无法区分
 // “路由不存在”和“方法不允许”，所以返回 true（确认支持）/ null（未确认）。
 async function probeCheckinEndpoint(account) {
+  if (isLoginRewardSite(account.baseUrl)) return false;
   try {
     const url = await safeUrl(account.baseUrl, newApiCheckinPath(account.baseUrl));
     const response = await fetch(url, {
@@ -108,7 +109,7 @@ export async function verifyImportedAccount(account) {
   const rawBalance = readRemainingQuota(self);
   if (rawBalance === undefined) throw new Error(self?.message || '登录验证失败：余额响应中没有 data.quota');
   const statusHint = JSON.stringify(statusData).match(/"(checkin[_-]?enabled|checkinEnabled|sign[_-]?in[_-]?enabled)"\s*:\s*(true|1)/i);
-  const checkinSupported = statusHint ? true : await probeCheckinEndpoint(account);
+  const checkinSupported = isLoginRewardSite(account.baseUrl) ? false : statusHint ? true : await probeCheckinEndpoint(account);
   return {
     balance: formatQuota(rawBalance, statusData, account.currency || 'auto'),
     rawBalance,
@@ -308,7 +309,7 @@ export function installImportRoutes(app, adminAuth) {
       result: outcome.result,
       existed: outcome.result !== 'created',
       autoTagged: Boolean(outcome.autoTagged),
-      verification: { balance: verification.balance, checkinSupported: verification.checkinSupported },
+      verification: { balance: verification.balance, checkinSupported: verification.checkinSupported, checkinMode: isLoginRewardSite(payload.baseUrl) ? 'login' : 'endpoint' },
       account: { id: outcome.account.id, name: outcome.account.name, userId: outcome.account.userId, adapterId: outcome.account.adapterId }
     });
   });

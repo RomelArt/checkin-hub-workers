@@ -178,3 +178,24 @@ test('a browser verification page does not prove the check-in endpoint is usable
   assert.equal(site.loggedIn, true);
   assert.equal(site.checkinSupported, null);
 });
+
+test('Agent Router reports daily login rewards without accepting stale endpoint hints', () => {
+  for (const self of [selfOk, { status: 401, data: { message: 'Unauthorized' } }]) {
+    const site = detectSite({ origin: 'https://ps.air-outer.com', title: 'Agent Router', status: { ...statusOk, data: { ...statusOk.data, checkin_enabled: true } }, self, userId: '42', candidates: ['42'], checkin: { status: 200, data: { success: true } } });
+    assert.equal(site.checkinMode, 'login');
+    assert.equal(site.checkinSupported, false);
+    if (site.loggedIn) {
+      assert.equal(site.importable, true);
+      assert.match(describeSite(site), /每日登录奖励.*需在积分台配置账号密码/);
+      assert.doesNotMatch(describeSite(site), /可签到/);
+    }
+  }
+});
+
+test('login reward classification never spreads to lookalike origins', () => {
+  for (const origin of ['https://ps.air-outer.com.example', 'http://ps.air-outer.com', 'https://ps.air-outer.com:444', 'https://other.example']) {
+    const site = detectSite({ origin, title: 'Agent Router', status: statusOk, self: selfOk, checkin: { status: 200, data: { success: true } } });
+    assert.equal(site.checkinMode, 'endpoint');
+    assert.equal(site.checkinSupported, true);
+  }
+});

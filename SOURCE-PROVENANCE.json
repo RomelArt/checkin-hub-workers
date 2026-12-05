@@ -1,8 +1,8 @@
 {
   "source": "https://github.com/fox988r/checkin-hub",
   "commit": "1c5f9549abadbf4e37caa527f75549d23f57b58e",
-  "portVersion": "1.0.3-cf.1",
-  "extensionVersion": "1.0.6",
+  "portVersion": "1.1.0-cf.1",
+  "extensionVersion": "1.1.0",
   "verificationDate": "2026-12-05",
   "timeZone": "Asia/Shanghai",
   "unchangedOriginalFiles": [
@@ -67,6 +67,7 @@
   "addedFiles": [
     ".dev.vars.example",
     "UPSTREAM_README.md",
+    "cf-tests/loginReward-runtime.mjs",
     "cf-tests/runtime.mjs",
     "cf-tests/storage.mjs",
     "cf/context.js",
@@ -76,6 +77,7 @@
     "scripts/prepare.mjs",
     "src/anyrouterChallenge.js",
     "src/browserSession.js",
+    "src/loginReward.js",
     "src/newApiProtocol.js",
     "src/version.js",
     "test/accountAuth.test.js",
@@ -84,6 +86,7 @@
     "test/browserSession.test.js",
     "test/extensionScan.test.js",
     "test/fixtures/anyrouter-challenge.html",
+    "test/loginReward.test.js",
     "test/newApiProtocol.test.js",
     "wrangler.jsonc",
     "部署到Cloudflare.cmd",
@@ -91,7 +94,7 @@
   ],
   "frontendFiles": {
     "public/app.js": {
-      "sha256": "7fe4ce9a9033859cf2359683895463864dc29aa176f3db608d886581bfdd3736",
+      "sha256": "d3b2fc53c15f7ffa8d8c4ae184b0675bca429c32e6b05da49ff639365767affb",
       "identicalToUpstream": false
     },
     "public/style.css": {
@@ -107,7 +110,7 @@
       "identicalToUpstream": true
     },
     "public/index.html": {
-      "sha256": "134cc67a59e98358a604a0d2e3a77937f4364226a9c3a299f127977dc94d595d",
+      "sha256": "c1f4b0fef7c490c9acb9339f7eed9a7f54ac14c80f98d274d9b948a8f93ac967",
       "identicalToUpstream": false
     }
   }

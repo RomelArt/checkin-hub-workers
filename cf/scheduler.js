@@ -1,5 +1,6 @@
 import { readStore, writeStore } from '../src/store.js';
 import { refreshModelCatalog, runAccount, shouldPoll } from '../src/runner.js';
+import { isLoginRewardSite, loginRewardReady } from '../src/newApiProtocol.js';
 import { buildPriceLeaders, updatePriceWatchState } from '../src/price-alerts.js';
 
 export function initializeSql(sql) {
@@ -15,6 +16,7 @@ const put = (sql, key, value) => sql.exec('INSERT INTO hub_schedule(key, value) 
 const enqueue = (sql, key, kind, id = null) => sql.exec('INSERT OR IGNORE INTO hub_jobs(job_key, kind, account_id) VALUES (?, ?, ?)', key, kind, id);
 export const pendingJobs = sql => Number(sql.exec('SELECT COUNT(*) AS count FROM hub_jobs').toArray()[0].count);
 const interval = value => Math.max(30, Number(value) || 30) * 60000;
+const canCheckin = account => account.panelType === 'generic' || !isLoginRewardSite(account.baseUrl) || loginRewardReady(account);
 
 // Runs in a synchronous SQLite transaction. Cron retries cannot enqueue the
 // same batch twice, and the queue survives DO eviction and Worker redeployment.
@@ -30,7 +32,7 @@ export function scheduleJobs(sql, env, timestamp = Date.now()) {
     put(sql, 'nextPollAt', timestamp + interval(env.POLL_INTERVAL_MINUTES));
   }
   if (hour >= checkinHour && get(sql, 'lastCheckinDate', '') !== date) {
-    for (const account of eligible) enqueue(sql, `checkin:${date}:${account.id}`, 'checkin', account.id);
+    for (const account of eligible.filter(canCheckin)) enqueue(sql, `checkin:${date}:${account.id}`, 'checkin', account.id);
     put(sql, 'lastCheckinDate', date);
   }
   const activePriceBatch = sql.exec("SELECT 1 FROM hub_jobs WHERE kind IN ('price', 'price-finalize') LIMIT 1").toArray().length;
@@ -55,7 +57,8 @@ export async function processNextJob(sql) {
     if (job.kind === 'poll' || job.kind === 'checkin') {
       // Recheck tag membership in case the user disabled polling after enqueue.
       const db = readStore();
-      if (shouldPoll(db.accounts.find(a => a.id === job.account_id), db.pollTags || [])) await runAccount(job.account_id, job.kind);
+      const account = db.accounts.find(a => a.id === job.account_id);
+      if (shouldPoll(account, db.pollTags || []) && (job.kind !== 'checkin' || canCheckin(account))) await runAccount(job.account_id, job.kind);
     } else if (job.kind === 'price') {
       let failure = null;
       try { await refreshModelCatalog(job.account_id); } catch (error) { failure = error.message; }

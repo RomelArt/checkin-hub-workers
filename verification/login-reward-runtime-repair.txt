@@ -1,0 +1,29 @@
+PASS login-reward fixture authenticates the real Workers API
+PASS password reward configuration preserves two distinct users on the same site
+PASS each login password is independently encrypted in SQLite
+PASS dashboard projects readiness without exposing encrypted or plaintext passwords
+PASS enabling login rewards joins both accounts to automatic processing
+PASS blank password edits preserve the saved password for the same identity
+PASS invalid password reward configuration is rejected without disclosing credentials
+PASS invalid password reward configuration is rejected without disclosing credentials
+PASS invalid password reward configuration is rejected without disclosing credentials
+PASS each evicted account logs in once and validates its own newly issued session
+PASS login-reward action response masks both password and refreshed session
+PASS each evicted account logs in once and validates its own newly issued session
+PASS login-reward action response masks both password and refreshed session
+PASS fresh verified sessions replace only their respective encrypted account cookies
+PASS fresh login never reuses old Cookie or Bearer authentication
+PASS ordinary polling uses persisted fresh cookies after eviction and never performs login
+PASS legacy checkinSupported=true without a password cannot trigger any upstream request
+PASS daily scheduler adds exactly the two configured rewards and excludes the legacy account
+PASS alarms skip an already queued unconfigured reward and log in each configured account once
+PASS persisted day markers prevent repeat reward logins after eviction
+PASS false or absent checked_in never preserves stale success or retries the login
+PASS identity-verified session persists even when reward issuance is unconfirmed
+PASS false or absent checked_in never preserves stale success or retries the login
+PASS identity-verified session persists even when reward issuance is unconfirmed
+PASS changing the login username clears the password associated with the previous identity
+PASS explicit password clearing also disables future login rewards
+PASS AgentRouter never sends logout or generic check-in requests
+PASS login reward logs never disclose configured passwords
+Login reward Workers checks passed: 28

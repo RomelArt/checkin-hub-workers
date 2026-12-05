@@ -70,11 +70,11 @@ function render(data) {
       ${a.userId ? `<span class="browser-badge">用户 ID：${esc(a.userId)}</span>` : ''}
       ${a.refreshMode === 'browser' ? '<span class="browser-badge">服务器浏览器续期</span>' : ''}
       ${a.source === 'browser-import' ? '<span class="browser-badge">浏览器导入</span>' : ''}
-      ${a.checkinSupported === true ? '<span class="checkin-badge">签到接口 ✅</span>' : a.checkinSupported === null && a.source === 'browser-import' ? '<span class="checkin-badge unknown">签到接口待验证</span>' : ''}
+      ${a.checkinMode === 'login' ? `<span class="checkin-badge ${a.loginRewardConfigured ? '' : 'unknown'}">每日登录奖励 · ${a.loginRewardConfigured ? '已配置' : '待配置账号密码'}</span>` : a.checkinSupported === true ? '<span class="checkin-badge">签到接口 ✅</span>' : a.checkinSupported === null && a.source === 'browser-import' ? '<span class="checkin-badge unknown">签到接口待验证</span>' : ''}
       <div class="balance">${esc(a.balance ?? '—')}</div>
       <div class="model-box"><strong>${esc(a.modelName || '尚未选择模型')}</strong><span>${esc(priceWithEstimate(a.modelPrice) || (a.hasApiKey ? '点击选择模型并查看价格' : '请先编辑并填写 API Key'))}</span></div>
       <p class="meta">${a.lastError ? (a.lastErrorKind ? `<b>${errorKindLabel(a.lastErrorKind)}</b>：` : '') + esc(a.lastError) : a.lastCheckinMessage ? esc(a.lastCheckinMessage) : a.lastCheckedAt ? '更新于 ' + new Date(a.lastCheckedAt).toLocaleString() : '等待首次刷新'}</p>
-      <div class="card-actions"><button onclick="run('${a.id}','poll')">刷新</button><button class="secondary" onclick="run('${a.id}','checkin')">签到</button><button class="ghost" onclick="openTagPicker('${a.id}')">选择标签</button><button class="ghost" onclick="openModels('${a.id}')">选择模型</button><button class="ghost" onclick="testModel('${a.id}',this)">测试模型</button>${a.refreshMode === 'browser' ? `<button class="ghost" onclick="openServerBrowser('${a.id}')">浏览器登录</button>` : ''}<button class="ghost" onclick="edit('${a.id}')">编辑</button><button class="ghost" onclick="removeAccount('${a.id}')">删除</button></div>
+      <div class="card-actions"><button onclick="run('${a.id}','poll')">刷新</button><button class="secondary" onclick="run('${a.id}','checkin')">${a.checkinMode === 'login' ? '重新登录领奖' : '签到'}</button><button class="ghost" onclick="openTagPicker('${a.id}')">选择标签</button><button class="ghost" onclick="openModels('${a.id}')">选择模型</button><button class="ghost" onclick="testModel('${a.id}',this)">测试模型</button>${a.refreshMode === 'browser' ? `<button class="ghost" onclick="openServerBrowser('${a.id}')">浏览器登录</button>` : ''}<button class="ghost" onclick="edit('${a.id}')">编辑</button><button class="ghost" onclick="removeAccount('${a.id}')">删除</button></div>
     </article>`).join('') : `<article class="panel"><p>${activeFilter ? '这个标签下还没有站点。' : '还没有站点，先添加一个。'}</p></article>`;
 }
 
@@ -276,15 +276,45 @@ $('#addTagForm').onsubmit = async event => {
   catch (error) { alert(error.message); }
 };
 $('#add').onclick = () => { const form = $('#accountForm'); form.reset(); form.elements.id.value = ''; $('#accountSaveError').textContent = ''; toggleFields(); $('#editor').showModal(); };
-$('#cancel').onclick = () => $('#editor').close();
-function toggleFields() { const custom = $('#panelType').value === 'generic'; $('#simpleFields').classList.toggle('hidden', custom); $('#advancedFields').classList.toggle('hidden', !custom); }
+$('#cancel').onclick = () => { $('#accountForm').elements.loginPassword.value = ''; $('#editor').close(); };
+function isLoginRewardUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.origin === 'https://ps.air-outer.com' && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
+  } catch { return false; }
+}
+function toggleFields() {
+  const form = $('#accountForm');
+  const custom = $('#panelType').value === 'generic';
+  const loginReward = !custom && isLoginRewardUrl(form.elements.baseUrl.value);
+  $('#simpleFields').classList.toggle('hidden', custom);
+  $('#advancedFields').classList.toggle('hidden', !custom);
+  $('#loginRewardFields').classList.toggle('hidden', !loginReward);
+  for (const name of ['loginUsername', 'loginPassword', 'loginRewardEnabled', 'clearLoginPassword']) form.elements[name].disabled = !loginReward;
+  const current = accounts.find(account => account.id === form.elements.id.value);
+  $('#loginPasswordStatus').textContent = current?.hasLoginPassword ? '已保存登录密码；留空可保留，填写新密码可替换。' : '尚未保存登录密码。';
+}
 $('#panelType').onchange = toggleFields;
+$('#accountForm').elements.baseUrl.oninput = toggleFields;
+$('#accountForm').elements.clearLoginPassword.onchange = event => {
+  if (event.target.checked) {
+    $('#accountForm').elements.loginRewardEnabled.checked = false;
+    $('#accountForm').elements.loginPassword.value = '';
+  }
+};
 function accountFormValues(values) {
   const result = { ...values };
   if (result.panelType === 'generic') result.credential = result.genericCredential;
   else result.authType = result.newapiAuthType === 'bearer' ? 'bearer' : 'cookie';
   delete result.genericCredential;
   delete result.newapiAuthType;
+  if (result.panelType !== 'generic' && isLoginRewardUrl(result.baseUrl)) {
+    result.clearLoginPassword = result.clearLoginPassword === 'on' || result.clearLoginPassword === true;
+    result.loginRewardEnabled = !result.clearLoginPassword && (result.loginRewardEnabled === 'on' || result.loginRewardEnabled === true);
+    if (result.clearLoginPassword) result.loginPassword = '';
+  } else {
+    for (const key of ['loginUsername', 'loginPassword', 'loginRewardEnabled', 'clearLoginPassword']) delete result[key];
+  }
   return result;
 }
 $('#accountForm').onsubmit = async event => {
@@ -295,13 +325,31 @@ $('#accountForm').onsubmit = async event => {
   button.disabled = true; button.textContent = '正在保存…';
   try {
     await api('/api/accounts', { method: 'POST', body: JSON.stringify(values) });
+    event.target.elements.loginPassword.value = '';
     $('#editor').close(); await load();
   } catch (error) { $('#accountSaveError').textContent = error.message; }
   finally { button.disabled = false; button.textContent = '保存'; }
 };
 
-window.edit = id => { const account = accounts.find(x => x.id === id), form = $('#accountForm'); form.reset(); $('#accountSaveError').textContent = ''; Object.entries(account).forEach(([key, value]) => { if (form.elements[key]) form.elements[key].value = value ?? ''; }); form.elements.newapiAuthType.value = account.authType === 'bearer' ? 'bearer' : 'cookie'; toggleFields(); $('#editor').showModal(); };
-window.run = async (id, action) => { try { await api(`/api/accounts/${id}/${action}`, { method: 'POST' }); } catch (error) { alert(error.message); } load(); };
+window.edit = id => {
+  const account = accounts.find(x => x.id === id), form = $('#accountForm');
+  form.reset(); $('#accountSaveError').textContent = '';
+  Object.entries(account).forEach(([key, value]) => {
+    const field = form.elements[key];
+    if (!field || key === 'loginPassword') return;
+    if (field.type === 'checkbox') field.checked = value === true;
+    else field.value = value ?? '';
+  });
+  form.elements.loginPassword.value = '';
+  form.elements.newapiAuthType.value = account.authType === 'bearer' ? 'bearer' : 'cookie';
+  toggleFields(); $('#editor').showModal();
+};
+window.run = async (id, action) => {
+  const account = accounts.find(item => item.id === id);
+  if (action === 'checkin' && account?.checkinMode === 'login' && !account.loginRewardConfigured) return window.edit(id);
+  try { await api(`/api/accounts/${id}/${action}`, { method: 'POST' }); } catch (error) { alert(error.message); }
+  load();
+};
 window.openServerBrowser = async id => {
   const browserWindow = window.open('about:blank', 'sitePointsServerBrowser');
   try {
@@ -397,6 +445,12 @@ window.deleteTag = async tag => {
 window.removeAccount = async id => { if (confirm('确定删除这个站点？')) { await api(`/api/accounts/${id}`, { method: 'DELETE' }); load(); } };
 async function runBatch(action, button) {
   const targets = activeFilter ? accounts.filter(account => (account.tags || []).includes(activeFilter)) : [...accounts];
+  const skipped = action === 'checkin' ? targets.filter(account => account.checkinMode === 'login' && !account.loginRewardConfigured).length : 0;
+  if (skipped) {
+    for (let index = targets.length - 1; index >= 0; index--) if (targets[index].checkinMode === 'login' && !targets[index].loginRewardConfigured) targets.splice(index, 1);
+  }
+  const skippedMessage = skipped ? ` 已跳过 ${skipped} 个待配置登录奖励账号，请编辑填写用户名和密码。` : '';
+  if (skipped && !targets.length) { $('#batchProgress').textContent = skippedMessage.trim(); return; }
   if (!targets.length) return alert('当前筛选下没有可执行的站点。');
   const original = button.textContent; let ok = 0; let failed = 0; button.disabled = true;
   try {
@@ -407,7 +461,7 @@ async function runBatch(action, button) {
       try { const result = await api(`/api/accounts/${account.id}/${action}`, { method: 'POST' }); result.lastStatus === 'error' ? failed += 1 : ok += 1; }
       catch { failed += 1; }
     }
-    $('#batchProgress').textContent = `执行完成：成功 ${ok} 个，失败 ${failed} 个。`;
+    $('#batchProgress').textContent = `执行完成：成功 ${ok} 个，失败 ${failed} 个。${skippedMessage}`;
     await load();
   } finally { button.disabled = false; button.textContent = original; }
 }

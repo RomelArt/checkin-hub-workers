@@ -4,6 +4,7 @@ import { currentRuntime } from '../cf/context.js';
 import { encrypt, readStore, writeStore } from './store.js';
 import { estimateAccountCalls, newApiAuthType, refreshModelCatalog, refreshModelPrice, runAccount, runAll, safeUrl, testModelConnection } from './runner.js';
 import { APP_VERSION } from './version.js';
+import { isLoginRewardSite, loginRewardReady } from './newApiProtocol.js';
 import { normalizeBrowserCookie, normalizeBrowserUserAgent, sameOrigin } from './browserSession.js';
 import { installGateway } from './gateway.js';
 import { createSession, validSession } from './session.js';
@@ -16,8 +17,9 @@ import { gatewayStatistics } from './stats.js';
 import { browserAvailable, openBrowserLogin } from './browser.js';
 import { clearPriceAlerts, markPriceAlertsRead, priceAlertsView, scanPriceAlerts } from './price-alerts.js';
 
-function accountView({ credential, browserCookie, refreshCookie, pricingCookie, apiKey, models, ...account }) {
-  return { ...account, authType: account.panelType === 'generic' ? account.authType : newApiAuthType({ ...account, credential }), hasCredential: Boolean(credential), hasBrowserCookie: Boolean(browserCookie), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0 };
+function accountView({ credential, browserCookie, loginPassword, refreshCookie, pricingCookie, apiKey, models, ...account }) {
+  const loginReward = account.panelType !== 'generic' && isLoginRewardSite(account.baseUrl);
+  return { ...account, checkinMode: loginReward ? 'login' : 'endpoint', loginRewardConfigured: loginRewardReady({ ...account, loginPassword }), hasLoginPassword: Boolean(loginPassword), authType: account.panelType === 'generic' ? account.authType : newApiAuthType({ ...account, credential }), hasCredential: Boolean(credential), hasBrowserCookie: Boolean(browserCookie), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0 };
 }
 
 export function createApp({ password = process.env.ADMIN_PASSWORD || 'admin', sessionSecret = process.env.APP_SECRET || 'development-only-secret', staticFiles = false } = {}) {
@@ -119,16 +121,32 @@ app.post('/api/accounts', auth, (req, res) => {
   } catch (error) { return res.status(400).json({ error: error.message }); }
   if (authType !== 'bearer' || panelType === 'generic') browserCookie = '';
   if (panelType === 'generic') browserUserAgent = '';
+  const loginRewardSite = panelType !== 'generic' && isLoginRewardSite(b.baseUrl);
+  const sameLoginIdentity = old && loginRewardSite && sameOrigin(old.baseUrl, b.baseUrl) && String(old.userId || '').trim() === String(b.userId || '').trim();
+  const loginUsername = loginRewardSite ? String(b.loginUsername ?? (sameLoginIdentity ? old.loginUsername || '' : '')).trim() : '';
+  const suppliedLoginPassword = b.loginPassword ?? '';
+  if (typeof suppliedLoginPassword !== 'string' || suppliedLoginPassword.length > 4096 || loginUsername.length > 200 || /[\x00-\x1f\x7f]/.test(loginUsername)) return res.status(400).json({ error: '登录账号或密码格式无效或长度超限' });
+  if (b.loginRewardEnabled !== undefined && typeof b.loginRewardEnabled !== 'boolean') return res.status(400).json({ error: '每日登录奖励开关必须是布尔值' });
+  if (!loginRewardSite && (suppliedLoginPassword || b.loginRewardEnabled === true)) return res.status(400).json({ error: '用户名密码登录领奖仅支持 https://ps.air-outer.com' });
+  const loginPassword = !loginRewardSite || b.clearLoginPassword === true ? '' : suppliedLoginPassword ? encrypt(suppliedLoginPassword) : sameLoginIdentity && loginUsername === old.loginUsername ? old.loginPassword || '' : '';
+  const loginRewardEnabled = loginRewardSite && b.clearLoginPassword !== true && (b.loginRewardEnabled ?? Boolean(sameLoginIdentity && old.loginRewardEnabled));
+  if (loginRewardEnabled && (!loginUsername || !loginPassword || !/^\d{1,20}$/.test(String(b.userId || '')))) return res.status(400).json({ error: '启用每日登录领奖需要当前账号的用户名、密码和数字用户 ID；修改身份后请重新填写密码' });
   const tags = b.tags === undefined ? old?.tags || [] : Array.isArray(b.tags) ? b.tags : String(b.tags || '').split(/[,，]/);
   const account = {
     ...old, id: old?.id || crypto.randomUUID(), name: b.name.trim(), baseUrl: b.baseUrl.trim().replace(/\/$/, ''), inviteUrl: b.inviteUrl?.trim() || '', modelBaseUrl: b.modelBaseUrl?.trim().replace(/\/$/, '') || '', panelType, currency: b.currency || 'auto', userId: b.userId?.trim() || '', modelName: b.modelName !== undefined ? b.modelName.trim() : old?.modelName || '', tags: [...new Set(tags.map(x => String(x).trim()).filter(Boolean))].slice(0, 10), balancePath: b.balancePath?.trim() || '', balanceField: b.balanceField || 'balance', balanceDivisor: b.balanceDivisor || '1', checkinPath: b.checkinPath?.trim() || '', checkinMethod: b.checkinMethod || 'POST', authType, authTypeVerified: true, headerName: b.headerName || '', refreshPath: b.refreshPath?.trim() || '', refreshMode: b.refreshMode === 'browser' ? 'browser' : 'http', enabled: b.enabled !== false,
     credential: credential ? encrypt(credential) : old?.credential || '',
-    browserCookie, browserUserAgent,
+    browserCookie, browserUserAgent, loginUsername, loginPassword, loginRewardEnabled,
     refreshCookie: b.refreshCookie ? encrypt(b.refreshCookie.replace(/^Cookie:\s*/i, '')) : old?.refreshCookie || '',
     pricingCookie: b.pricingCookie ? encrypt(b.pricingCookie.replace(/^Cookie:\s*/i, '')) : old?.pricingCookie || '',
     apiKey: b.apiKey ? encrypt(b.apiKey.replace(/^Bearer\s+/i, '')) : old?.apiKey || '', updatedAt: new Date().toISOString()
   };
   if (old?.modelName !== account.modelName) account.modelPrice = null;
+  if (b.loginRewardEnabled === true && loginRewardReady(account)) {
+    const tag = '自动签到';
+    db.tags = [...new Set([...(db.tags || []), tag])];
+    db.pollTags = [...new Set([...(db.pollTags || []), tag])];
+    account.tags = [...new Set([...account.tags.filter(value => value !== tag).slice(0, 9), tag])];
+  }
   if (old) db.accounts[db.accounts.indexOf(old)] = account; else db.accounts.push(account);
   writeStore(db); res.json({ ok: true, id: account.id });
 });

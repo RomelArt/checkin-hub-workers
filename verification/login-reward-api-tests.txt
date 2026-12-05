@@ -1,0 +1,46 @@
+✔ password login reward configuration is encrypted, masked, isolated, and explicitly enabled (165.033ms)
+✔ login reward settings cannot retain passwords when site or account identity changes (84.1824ms)
+✔ new panel accounts default to cookie and normalize a copied Cookie header (4.1044ms)
+✔ editing a bearer account without credentials preserves its encrypted login token (12.1001ms)
+✔ switching authentication requires a new credential and leaves the previous account intact on failure (31.9654ms)
+✔ legacy mislabeled cookies display as cookie and can be saved without replacing the secret (16.6882ms)
+✔ health reports a deployable application version without requiring a session (2.0002ms)
+✔ manual edits preserve encrypted browser session only for unchanged identity and empty credentials (115.11ms)
+✔ account action responses hide both primary and supplemental encrypted credentials (41.1022ms)
+✔ AgentRouter import verifies only identity and balance, never probes a check-in endpoint or auto-enables login (220.0777ms)
+✔ import rejects missing and invalid tokens (35.0745ms)
+✔ creates a verified browser-import account without storing secrets in plaintext (18.9861ms)
+✔ ignores fields the browser is not allowed to set (26.0692ms)
+✔ re-importing the same site and user ID updates instead of duplicating (23.202ms)
+✔ failed verification saves nothing and keeps the existing credential (16.2106ms)
+✔ newapi imports without a numeric user id are rejected (13.7873ms)
+✔ import refuses plaintext http targets in production mode (11.6351ms)
+✔ import refuses loopback targets even over https (4.5958ms)
+✔ check endpoint reports existing sites without exposing credentials (6.108ms)
+✔ revoked tokens stop working immediately (41.3611ms)
+✔ manual accounts created through the admin API keep working alongside imports (6.84ms)
+✔ confirmed checkin support auto-joins the check-in queue with the tag (30.6318ms)
+✔ unconfirmed checkin support never auto-joins the check-in queue (16.9858ms)
+✔ the auto check-in queue toggle can be turned off and respected (40.7055ms)
+✔ imports record the resolved adapter on the account (0.779ms)
+✔ Bearer imports retain the authentication mode for verification, balance and check-in (61.7644ms)
+✔ re-import switches Cookie and Bearer credentials together and defaults to Cookie (62.9995ms)
+✔ failed Bearer verification preserves the existing credential and authentication mode (9.0906ms)
+✔ browser import rejects arbitrary authentication modes before contacting the site (14.5079ms)
+✔ Bearer imports preserve browser Cookie and User-Agent for metadata, verification and later check-in (92.7179ms)
+✔ browser import rejects injected headers before upstream requests (3.0112ms)
+✔ HTML and non-JSON check-in responses never confirm capability or trigger a write (7.9985ms)
+✔ two users on the same normalized site keep separate credentials and update only their own account (123.5543ms)
+✔ legacy accounts without a user ID are preserved instead of being overwritten (17.5017ms)
+✔ generic site conflicts return JSON 409 and preserve the original record (14.8385ms)
+✔ ambiguous duplicate identities are rejected instead of updating an arbitrary account (16.9113ms)
+✔ stale browser user ID cannot replace another account even with valid credentials (59.71ms)
+✔ malformed IDs and non-root URLs are rejected without silently selecting another identity (65.6496ms)
+ℹ tests 38
+ℹ suites 0
+ℹ pass 38
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1761.9436

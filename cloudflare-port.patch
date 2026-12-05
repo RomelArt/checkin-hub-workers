@@ -20,7 +20,7 @@
  .DS_Store
 --- a/README.md
 +++ b/README.md
-@@ -1,152 +1,200 @@
+@@ -1,152 +1,215 @@
 -# Checkin Hub
 -
 -把散落在不同 AI/API 站点里的余额、签到和运行状态放到一个地方管理。
@@ -92,14 +92,29 @@
 -需要 Node.js 20+。
 +# Checkin Hub · Cloudflare 免费版适配
 +
-+本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.0.3-cf.1`。
++本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.1.0-cf.1`。
 +
 +- 原项目：https://github.com/fox988r/checkin-hub
 +- 基线提交：`1c5f9549abadbf4e37caa527f75549d23f57b58e`
 +- 上游说明完整保存在 `UPSTREAM_README.md`。
 +- 不包含此前独立实现的 APIHub 程序、页面、存储或管理 Token 方案。
 +
-+## 本次更新：1.0.3-cf.1 / 扩展 1.0.6
++## 本次更新：1.1.0-cf.1 / 扩展 1.1.0
++
++`ps.air-outer.com` 通过重新登录发放每日奖励，不使用普通签到接口。本版提供用户名密码登录领奖，两个账号分别保存设置与会话。
++
++1. 在积分台分别编辑两个账号，填写对应的“站点用户名”和“站点登录密码”，勾选“启用每日重新登录领奖”后保存。
++2. 保存后自动加入“自动签到”标签和每日任务；默认北京时间每天 08:00 起，由半小时 Cron 触发执行。移除轮询标签、停用账号或关闭登录领奖开关可暂停。
++3. 可点击卡片的“重新登录领奖”立即验证。执行一次新的云端登录，不操作浏览器的退出按钮；核对登录响应与新会话的用户 ID，再更新该账号凭据。
++4. 只有本次登录响应 `data.checked_in === true` 才记录奖励成功。登录成功但奖励未确认（包括可能当天已领取）会明确显示未确认，不将普通余额刷新或历史成功当作本次领取成功。
++
++密码仅在自己的积分台填写，以现有 `APP_SECRET` 加密保存，API 不返回密码或密文；留空保留，清除密码会同时停用。更换站点、用户 ID 或用户名时不复用另一个身份的密码。请勿在聊天中发送密码。
++
++该站未配置密码时，扩展显示“每日登录奖励”，不探测普通签到接口；每日任务也会跳过，包括升级前遗留的队列。验证码、访问验证页、重定向和身份不一致会停止操作；登录 POST 不自动重试。云端出口是否被站点接受、真实奖励到账仍需实际账号验证。
++
++协议依据：[站点公开 FAQ](https://ps.air-outer.com/api/status) 的“需要退出后重新登陆才会到账”，以及 [All API Hub 密码登录观察实现](https://github.com/qixing-jk/all-api-hub/blob/331d4921526beef9edadce45ad31cbfaa8c5bcaa/src/services/accountLogin/providers/agentrouter/nativeLogin.ts#L58)。本版独立实现最小协议，没有复制该项目源码。扩展更新至 1.1.0 可同步显示；服务端 `/health` 版本应为 `1.1.0-cf.1`。
++
++## 上次更新：1.0.3-cf.1 / 扩展 1.0.6
 +
 +- 修复浏览器导入只按网站地址查重导致同站第二个账号覆盖第一个账号的问题。现在按站点地址和用户 ID 匹配：不同用户新增独立账号，相同用户只更新自己的登录态。
 +- 导入前重新验证当前账号；New API / One API 服务端核对账号接口返回的用户 ID，身份不一致时拒绝保存。
@@ -575,17 +590,18 @@
    ['rate_limited', /HTTP 429|过于频繁|rate\s*limit|太快/i],
 --- a/adapters/new-api.js
 +++ b/adapters/new-api.js
-@@ -1,7 +1,8 @@
+@@ -1,7 +1,9 @@
  // New API 原生适配器：由 runner.js 原有的 New API 执行逻辑迁移而来，
 -// 行为与迁移前保持一致（Cookie + New-Api-User 头、/api/user/self 余额、
 +// 支持 Cookie / Bearer + New-Api-User 头、/api/user/self 余额、
  // /api/user/checkin 签到、/api/status 汇率配置）。
  import { call, classifyCheckin, findConfig, formatQuota, readRemainingQuota } from '../src/runner.js';
-+import { newApiCheckinPath } from '../src/newApiProtocol.js';
++import { isLoginRewardSite, newApiCheckinPath } from '../src/newApiProtocol.js';
++import { performLoginReward } from '../src/loginReward.js';
  
  function isPanelStatus(status) {
    if (!status || status.status !== 200 || !status.data || typeof status.data !== 'object') return false;
-@@ -12,7 +13,7 @@
+@@ -12,7 +14,7 @@
  const adapter = {
    id: 'new-api',
    name: 'New API',
@@ -594,29 +610,37 @@
    // New API 与 One API 共用同一套账号接口，本适配器同时覆盖两者；
    // one-api.js 是同协议的低分适配器，避免同分歧义。
    family: ['new-api', 'one-api'],
-@@ -42,7 +43,7 @@
+@@ -42,7 +44,8 @@
  
    // 只读探测签到能力：绝不用 POST 触发签到。
    async getCheckinStatus(ctx) {
 -    const probe = await ctx.fetchJson('/api/user/checkin', { auth: true }).catch(() => ({ status: 0 }));
++    if (isLoginRewardSite(ctx.baseUrl)) return { supported: false, mode: 'login-reward', checkedToday: null, evidence: '该站点通过重新登录领取每日奖励' };
 +    const probe = await ctx.fetchJson(newApiCheckinPath(ctx.baseUrl), { auth: true, headers: { 'new-api-user': String(ctx.userId || '') } }).catch(() => ({ status: 0 }));
      if (probe.status === 200 && probe.data && typeof probe.data === 'object') {
        return { supported: true, checkedToday: null, evidence: 'checkin endpoint answered a read-only GET' };
      }
-@@ -70,7 +71,7 @@
+@@ -70,7 +73,8 @@
    },
  
    async checkin(ctx) {
 -    const data = await ctx.fetchJson('/api/user/checkin', { method: 'POST' });
++    if (isLoginRewardSite(ctx.baseUrl)) throw new Error('该站点通过重新登录领取每日奖励，请在账号设置配置并启用');
 +    const data = await ctx.fetchJson(newApiCheckinPath(ctx.baseUrl), { method: 'POST', headers: { 'new-api-user': String(ctx.userId || '') } });
      return classifyCheckin(data.data ?? data);
    },
  
-@@ -78,9 +79,9 @@
+@@ -78,9 +82,15 @@
    // 继续经由 runner 的 call()（safeUrl + SSRF 防护 + 401 判定）执行。
    async run(_ctx, account, action) {
      if (!account.userId) throw new Error('请填写用户 ID');
 -    if (!account.credential) throw new Error('请填写登录 Cookie');
++    if (action === 'checkin' && isLoginRewardSite(account.baseUrl)) {
++      if (_ctx?.dryRun) throw new Error('dry-run：已拦截每日奖励登录请求');
++      const result = await performLoginReward(account);
++      const quotaPerUnit = Number(findConfig(result.config, ['quota_per_unit', 'quotaPerUnit', 'QuotaPerUnit'])) || 500000;
++      return { balance: formatQuota(result.rawBalance, result.config, account.currency || 'auto'), rawBalance: result.rawBalance, quotaPerUnit, checkin: result.checkin };
++    }
 +    if (!account.credential) throw new Error('请填写登录凭据（Cookie 或 Bearer Token）');
      let checkin;
 -    if (action === 'checkin') checkin = classifyCheckin(await call(account, '/api/user/checkin', 'POST', 'newapi'));
@@ -654,16 +678,24 @@
  
  把浏览器里**已经登录**的 New API / One API 站点一键扫描并导入自建积分台，免去手工复制 Cookie、用户 ID 和接口地址。
 +
-+当前扩展版本：**1.0.6**；配套服务端：**1.0.3-cf.1**。支持同站点多个账号、Cookie、自动识别的 Bearer，以及手动填写网页 Authorization 后只读验证。导入 Bearer 账号时保留浏览器实际附带的同站 Cookie 和 User-Agent；服务端验证成功后分别加密保存。
++当前扩展版本：**1.1.0**；配套服务端：**1.1.0-cf.1**。支持同站点多个账号、Cookie、自动识别的 Bearer，以及手动填写网页 Authorization 后只读验证。导入 Bearer 账号时保留浏览器实际附带的同站 Cookie 和 User-Agent；服务端验证成功后分别加密保存。
 +
 +单次页面请求约 4 秒超时、整站探测约 18 秒、页面通信约 20 秒。扫描只执行 GET，不会触发签到。
  
  ## 安装
  
-@@ -17,18 +21,68 @@
+@@ -17,18 +21,76 @@
  
  ## 使用
  
++### ps.air-outer.com 每日登录奖励
++
++这个站在重新登录时发放每日奖励。扩展只扫描和导入当前登录态，不把它显示为普通“可签到”，也不读取或保存站点密码。
++
++导入后，在积分台分别编辑两个账号，填写各自的站点用户名和密码，勾选“启用每日重新登录领奖”并保存。云端加密保存密码，按已有每日任务执行；卡片可手动点击“重新登录领奖”。只有登录响应明确确认奖励，才记录为领取成功。普通刷新余额不会触发登录；缺少配置的账号会跳过每日领奖。
++
++已安装旧扩展仍可导入，更新到 1.1.0 后会显示正确提示。密码只在你自己的积分台填写，不需要发送到聊天或扩展。
++
 +### 同一网站有两个账号
 +
 +1. 登录第一个账号，打开扩展并扫描当前站点，确认用户 ID 后点击「加入积分台」。
@@ -743,7 +775,17 @@
    if (checkinProbe.status === 200 && checkinProbe.data && typeof checkinProbe.data === 'object') {
      if (checkinProbe.data.success === false && checkinProbe.data.message && !/未登录|登录/i.test(checkinProbe.data.message)) return true;
      return true;
-@@ -92,7 +93,16 @@
+@@ -84,15 +85,25 @@
+ }
+ 
+ export function detectSite(probe) {
++  const loginReward = probe.origin === 'https://ps.air-outer.com';
+   const result = {
+     origin: probe.origin, name: cleanSiteName(probe.title, probe.origin),
+     panelType: 'unsupported', adapter: '', loggedIn: false, userId: probe.userId || '',
+-    balance: null, checkinSupported: null, status: 'unsupported', error: '', importable: false,
++    balance: null, checkinMode: loginReward ? 'login' : 'endpoint', checkinSupported: loginReward ? false : null, status: 'unsupported', error: '', importable: false,
+     discovery: probe.discovery || null
    };
    const statusIsPanel = isPanelStatus(probe.status);
    const selfData = probe.self?.data?.data;
@@ -761,7 +803,7 @@
    if (!statusIsPanel && !selfIsUser) {
      const discovery = probe.discovery;
      if (discovery && (discovery.possibleCheckinEndpoints?.length || discovery.possibleBalanceEndpoints?.length)) {
-@@ -107,15 +117,18 @@
+@@ -107,17 +118,20 @@
    result.panelType = 'newapi';
    result.adapter = 'New API Adapter';
    if (!selfIsUser) {
@@ -782,10 +824,24 @@
 -      result.error = `读取用户信息失败：${probe.self?.error || `HTTP ${probe.self?.status}`}`;
 +      result.error = `读取用户信息失败：${selfMessage || probe.self?.error || `HTTP ${probe.self?.status}`}`;
      }
-     result.checkinSupported = readCheckinSupport(probe.checkin, probe.status?.data);
+-    result.checkinSupported = readCheckinSupport(probe.checkin, probe.status?.data);
++    result.checkinSupported = loginReward ? false : readCheckinSupport(probe.checkin, probe.status?.data);
      return result;
-@@ -139,8 +152,9 @@
-   const checkin = site.checkinSupported === true ? '可签到' : site.checkinSupported === null ? '签到接口未确认' : '不可签到';
+   }
+   result.loggedIn = true;
+@@ -130,17 +144,18 @@
+     result.importable = true;
+   }
+   result.balance = formatBalance(selfData.quota, probe.status?.data);
+-  result.checkinSupported = readCheckinSupport(probe.checkin, probe.status?.data);
++  result.checkinSupported = loginReward ? false : readCheckinSupport(probe.checkin, probe.status?.data);
+   return result;
+ }
+ 
+ export function describeSite(site) {
+   const panelLabel = site.adapter || (site.panelType === 'newapi' ? 'New API Adapter' : '未知站点');
+-  const checkin = site.checkinSupported === true ? '可签到' : site.checkinSupported === null ? '签到接口未确认' : '不可签到';
++  const checkin = site.checkinMode === 'login' ? '每日登录奖励 · 需在积分台配置账号密码' : site.checkinSupported === true ? '可签到' : site.checkinSupported === null ? '签到接口未确认' : '不可签到';
    const balance = site.balance ? ` · 余额 ${site.balance}` : '';
    if (site.status === 'ok') return `${panelLabel} · 已登录 · ${checkin}${balance}`;
 -  if (site.status === 'missing-user-id') return `${panelLabel} · 已登录 · 未自动找到用户 ID，请补填`;
@@ -803,7 +859,7 @@
    "manifest_version": 3,
    "name": "站点积分台 · 收编助手",
 -  "version": "1.0.0",
-+  "version": "1.0.6",
++  "version": "1.1.0",
    "description": "把浏览器里已登录的 New API / One API 站点一键扫描并导入自建积分台。只在你主动点击时扫描当前打开的标签页，不读取浏览历史。",
    "permissions": ["tabs", "cookies", "scripting", "storage"],
    "host_permissions": ["http://*/*", "https://*/*"],
@@ -960,7 +1016,7 @@
    };
    const discoverInPage = async getJSON => {
      const paths = ['/api/user', '/api/user/self', '/api/me', '/api/profile', '/api/account', '/api/points', '/api/balance', '/api/user/points', '/api/user/balance', '/api/checkin/status', '/api/signin/status', '/api/checkin', '/api/user/checkin'];
-@@ -95,62 +164,104 @@
+@@ -95,62 +164,105 @@
      };
      const matches = (keys, hints) => hints.some(hint => keys.has(hint));
      const out = { possibleUserEndpoints: [], possibleBalanceEndpoints: [], possibleCheckinEndpoints: [], notes: ['仅只读 GET 探测，未执行任何写请求'] };
@@ -1033,15 +1089,17 @@
 +      }
 +    }
 +    self ||= { status: 0, data: null, error: '整站扫描达到时间上限' };
++    const loginReward = location.origin === 'https://ps.air-outer.com';
 +    const checkinPath = /^https?:\/\/anyrouter\.top(?::\d+)?$/i.test(location.origin) ? '/api/user/sign_in' : '/api/user/checkin';
-+    const checkin = await getJSON(checkinPath, authHeaders);
++    const checkin = loginReward ? null : await getJSON(checkinPath, authHeaders);
      // 未识别面板时做通用发现：只读 GET，绝不 POST/PUT/PATCH。
      const looksPanel = status.status === 200 && status.data?.data && typeof status.data.data === 'object'
        && ['system_name', 'version', 'start_time', 'quota_per_unit'].some(key => key in status.data.data);
 -    const looksUser = self.status === 200 && self.data?.data && typeof self.data.data === 'object';
 +    const looksUser = hasUser(self);
      let discovery = null;
-     if (!looksPanel && !looksUser) {
+-    if (!looksPanel && !looksUser) {
++    if (!loginReward && !looksPanel && !looksUser) {
        discovery = await discoverInPage(getJSON);
      }
 +    // 失败响应可能回显请求值；返回前隐藏所有已尝试令牌。
@@ -1095,7 +1153,7 @@
    } catch (error) {
      return { origin: tab.origin, panelType: 'unsupported', status: 'error', error: `页面探测失败：${error.message}`, loggedIn: false, importable: false, userId: '', balance: null, checkinSupported: null, name: tab.origin };
    }
-@@ -160,14 +271,19 @@
+@@ -160,14 +272,19 @@
    const results = [];
    let active = 0;
    const queue = [...targets];
@@ -1118,7 +1176,7 @@
      }
    }));
    return results;
-@@ -179,8 +295,9 @@
+@@ -179,8 +296,9 @@
  
  function badge(site) {
    if (site.status === 'ok') return '<span class="badge ok">✅ 已登录</span>';
@@ -1130,7 +1188,7 @@
    if (site.status === 'unknown-site') return '<span class="badge warn">⚠️ Unknown Site</span>';
    if (site.status === 'error') return '<span class="badge bad">⚠️ 探测失败</span>';
    return '<span class="badge mute">— 非支持站点</span>';
-@@ -191,14 +308,16 @@
+@@ -191,14 +309,16 @@
    $('#results').innerHTML = items.map((site, index) => `
      <div class="site" data-origin="${site.origin}">
        <div class="head">
@@ -1150,7 +1208,7 @@
      </div>`).join('') || '<p class="hint">还没有扫描结果。</p>';
    document.querySelectorAll('.uid-input').forEach(input => {
      input.oninput = () => {
-@@ -209,17 +328,65 @@
+@@ -209,17 +329,65 @@
        refreshImportButton();
      };
    });
@@ -1219,7 +1277,7 @@
    if (!settingsReady) $('#importStatus').textContent = '请先在「积分台连接设置」里填写地址与导入 Token。';
  }
  
-@@ -228,38 +395,60 @@
+@@ -228,38 +396,61 @@
  }
  
  async function hubFetch(path, options = {}) {
@@ -1290,11 +1348,12 @@
        const label = response.data.result === 'created' ? '已加入' : '已更新登录态';
        const balance = response.data.verification?.balance ? `，余额 ${response.data.verification.balance}` : '';
 -      $('#importStatus').textContent = `${site.name} ${label}${balance}`;
-+      $('#importStatus').textContent = `${site.name}（账号 ID ${site.userId}）${label}${balance}`;
++      const nextStep = site.checkinMode === 'login' ? '；请在积分台编辑该账号，配置用户名和密码以启用每日登录奖励。' : '';
++      $('#importStatus').textContent = `${site.name}（账号 ID ${site.userId}）${label}${balance}${nextStep}`;
        site.imported = true;
        scanResults.delete(origin);
      } catch (error) {
-@@ -269,17 +458,25 @@
+@@ -269,17 +460,25 @@
    renderResults();
  }
  
@@ -1322,7 +1381,7 @@
    }
    const { targets } = dedupeOrigins(tabs, settings.hubUrl);
    if (!targets.length) { $('#scanStatus').textContent = '没有可扫描的 http/https 标签页。'; renderResults(); return; }
-@@ -287,8 +484,16 @@
+@@ -287,8 +486,16 @@
    const sites = await scan(targets);
    for (const site of sites) scanResults.set(site.origin, site);
    const okCount = sites.filter(site => site.status === 'ok').length;
@@ -1341,7 +1400,7 @@
  }
  
  $('#saveSettings').onclick = async () => {
-@@ -301,6 +506,7 @@
+@@ -301,6 +508,7 @@
  $('#importBtn').onclick = importSelected;
  
  (async () => {
@@ -1349,6 +1408,184 @@
    settings = await loadSettings();
    if (settings.hubUrl) $('#settingsHint').textContent = `已保存：${settings.hubUrl}`;
    renderResults();
+--- /dev/null
++++ b/cf-tests/loginReward-runtime.mjs
+@@ -0,0 +1,175 @@
++import assert from 'node:assert/strict';
++import fs from 'node:fs/promises';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
++
++const root = fileURLToPath(new URL('../', import.meta.url));
++const workerName = 'checkin-hub-login-reward-test';
++const adminPassword = 'fixture-admin-login-reward-only';
++const fixtureUsers = [
++  { id: '101', username: 'fixture-primary', password: 'fixture-primary-password', quota: 1500000 },
++  { id: '202', username: 'fixture-secondary', password: 'fixture-secondary-password', quota: 3000000 }
++];
++const initialSessions = new Map(fixtureUsers.map(user => [`fixture-initial-${user.id}`, user]));
++const sessions = new Map(initialSessions);
++const loginCounts = new Map(fixtureUsers.map(user => [user.id, 0]));
++const rewardEvidence = new Map(fixtureUsers.map(user => [user.id, true]));
++const requests = [];
++let checks = 0;
++function check(value, message) { assert.ok(value, message); checks++; console.log(`PASS ${message}`); }
++const options = convertV4MiniflareOptions({
++  unsafeInspectDurableObjects: true,
++  name: workerName,
++  modules: true,
++  scriptPath: path.join(root, '.build/worker.js'),
++  compatibilityDate: '2026-12-05',
++  compatibilityFlags: ['nodejs_compat'],
++  bindings: { ADMIN_PASSWORD: adminPassword, APP_SECRET: 'fixture-login-reward-encryption-secret-at-least-32', NODE_ENV: 'production', TZ: 'Asia/Shanghai', AUTO_CHECKIN_HOUR: '8' },
++  durableObjects: { HUB: { className: 'CheckinHub', useSQLite: true } },
++  outboundService: async request => {
++    const url = new URL(request.url);
++    if (url.hostname === 'cloudflare-dns.com' && url.pathname === '/dns-query') {
++      const ipv6 = ['AAAA', '28'].includes(url.searchParams.get('type'));
++      return Response.json({ Status: 0, Question: [{ name: url.searchParams.get('name'), type: ipv6 ? 28 : 1 }], Answer: ipv6 ? [] : [{ name: url.searchParams.get('name'), type: 1, TTL: 300, data: '93.184.216.34' }] });
++    }
++    const observation = { host: url.hostname, path: url.pathname, method: request.method, hasCookie: request.headers.has('cookie'), hasAuthorization: request.headers.has('authorization'), userId: request.headers.get('new-api-user'), identity: null };
++    requests.push(observation);
++    if (url.origin !== 'https://ps.air-outer.com') return Response.json({ success: false }, { status: 502 });
++    if (url.pathname === '/api/status') return Response.json({ success: true, data: { system_name: 'Agent Router', quota_per_unit: 500000, turnstile_check: false } });
++    if (url.pathname === '/api/user/login' && request.method === 'POST') {
++      const body = await request.json();
++      const user = fixtureUsers.find(item => body.username === item.username && body.password === item.password);
++      if (!user || observation.hasCookie || observation.hasAuthorization) return Response.json({ success: false }, { status: 401 });
++      observation.identity = user.id;
++      const count = loginCounts.get(user.id) + 1;
++      loginCounts.set(user.id, count);
++      const session = `fixture-fresh-${user.id}-${count}`;
++      sessions.set(session, user);
++      const data = { id: Number(user.id), quota: user.quota };
++      if (rewardEvidence.has(user.id)) data.checked_in = rewardEvidence.get(user.id);
++      return Response.json({ success: true, data }, { headers: { 'set-cookie': `session=${session}; Path=/; HttpOnly; Secure; SameSite=Lax` } });
++    }
++    if (url.pathname === '/api/user/self' && request.method === 'GET') {
++      const session = /(?:^|;\s*)session=([^;]+)/.exec(request.headers.get('cookie') || '')?.[1];
++      const user = sessions.get(session);
++      observation.identity = user?.id || null;
++      if (!user || observation.userId !== user.id || observation.hasAuthorization) return Response.json({ success: false }, { status: 401 });
++      return Response.json({ success: true, data: { id: Number(user.id), quota: user.quota } });
++    }
++    return Response.json({ success: false, message: 'Fixture forbids unsupported endpoint' }, { status: 404 });
++  },
++  serviceBindings: { ASSETS: async () => new Response('fixture asset') }
++});
++options.workers.push(convertV4MiniflareOptions({
++  name: 'login-reward-scheduler-driver', modules: true, compatibilityDate: '2026-12-05',
++  script: `export default { async fetch(request, env) { return Response.json(await env.HUB.getByName('main').tick(Number(new URL(request.url).searchParams.get('time')))); } };`,
++  durableObjects: { HUB: { className: 'CheckinHub', scriptName: workerName } }
++}).workers[0]);
++const mf = new Miniflare(options);
++let hubCookie = '';
++const request = (pathname, method = 'GET', body) => mf.dispatchFetch(`https://hub.example${pathname}`, {
++  method, headers: { ...(hubCookie ? { cookie: hubCookie } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
++  ...(body === undefined ? {} : { body: JSON.stringify(body) })
++});
++const noSecrets = value => fixtureUsers.every(user => !JSON.stringify(value).includes(user.password));
++async function json(pathname, method = 'GET', body) {
++  const response = await request(pathname, method, body);
++  const value = await response.json();
++  assert.ok(noSecrets(value), 'API response must not contain login passwords');
++  assert.ok(response.ok, `${pathname}: HTTP ${response.status}`);
++  return value;
++}
++const accountPayload = user => ({ name: `PS fixture ${user.id}`, baseUrl: 'https://ps.air-outer.com', panelType: 'newapi', userId: user.id, authType: 'cookie', credential: `session=fixture-initial-${user.id}`, loginUsername: user.username, loginPassword: user.password, loginRewardEnabled: true, tags: [] });
++const evict = () => mf.unsafeEvictDurableObject(workerName, 'CheckinHub', { name: 'main' });
++const tick = async time => {
++  const driver = await mf.getWorker('login-reward-scheduler-driver');
++  return (await driver.fetch(`https://driver.test/?time=${time}`)).json();
++};
++const totalLogins = () => [...loginCounts.values()].reduce((a, b) => a + b, 0);
++
++try {
++  const login = await request('/api/login', 'POST', { password: adminPassword });
++  check(login.ok, 'login-reward fixture authenticates the real Workers API');
++  hubCookie = login.headers.get('set-cookie').split(';')[0];
++  const first = await json('/api/accounts', 'POST', accountPayload(fixtureUsers[0]));
++  const second = await json('/api/accounts', 'POST', accountPayload(fixtureUsers[1]));
++  const raw = await mf.unsafeGetDurableObjectStorage(workerName, 'CheckinHub', { name: 'main' });
++  const stored = async () => JSON.parse((await raw.exec('SELECT value FROM hub_state ORDER BY id')).map(row => row.value).join(''));
++  const initial = await stored();
++  check(first.id !== second.id && initial.accounts.length === 2, 'password reward configuration preserves two distinct users on the same site');
++  check(noSecrets(initial) && initial.accounts.every(account => /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(account.loginPassword)), 'each login password is independently encrypted in SQLite');
++  const configured = await json('/api/dashboard');
++  check(configured.accounts.every(account => account.hasLoginPassword && account.loginRewardConfigured && account.checkinMode === 'login' && !('loginPassword' in account)), 'dashboard projects readiness without exposing encrypted or plaintext passwords');
++  check(configured.accounts.every(account => account.tags.includes('自动签到')) && configured.pollTags.includes('自动签到'), 'enabling login rewards joins both accounts to automatic processing');
++  const firstEncryptedPassword = initial.accounts.find(account => account.id === first.id).loginPassword;
++  await json('/api/accounts', 'POST', { ...accountPayload(fixtureUsers[0]), id: first.id, loginPassword: '', credential: '' });
++  check((await stored()).accounts.find(account => account.id === first.id).loginPassword === firstEncryptedPassword, 'blank password edits preserve the saved password for the same identity');
++  for (const change of [{ baseUrl: 'https://example.com' }, { panelType: 'generic' }, { userId: '' }]) {
++    const rejected = await request('/api/accounts', 'POST', { ...accountPayload(fixtureUsers[0]), ...change });
++    check(rejected.status === 400 && noSecrets(await rejected.json()), 'invalid password reward configuration is rejected without disclosing credentials');
++  }
++  const originalCredentials = new Map((await stored()).accounts.map(account => [account.id, account.credential]));
++  await evict();
++  for (const [saved, user] of [[first, fixtureUsers[0]], [second, fixtureUsers[1]]]) {
++    const before = requests.length;
++    const result = await json(`/api/accounts/${saved.id}/checkin`, 'POST');
++    const calls = requests.slice(before);
++    if (result.lastCheckinStatus !== 'ok') console.error(JSON.stringify({ lastStatus: result.lastStatus, lastCheckinStatus: result.lastCheckinStatus, lastError: result.lastError, requests: calls.map(call => ({ path: call.path, method: call.method, identity: call.identity, userId: call.userId, hasCookie: call.hasCookie, hasAuthorization: call.hasAuthorization })) }));
++    check(result.lastCheckinStatus === 'ok' && result.balanceRaw === user.quota && calls.filter(call => call.method === 'POST').length === 1 && calls.find(call => call.method === 'POST')?.identity === user.id && calls.some(call => call.path === '/api/user/self' && call.identity === user.id), 'each evicted account logs in once and validates its own newly issued session');
++    check(result.hasLoginPassword && !('loginPassword' in result) && !('credential' in result), 'login-reward action response masks both password and refreshed session');
++  }
++  const loggedInState = await stored();
++  check(loggedInState.accounts.every(account => account.credential !== originalCredentials.get(account.id) && account.authType === 'cookie') && noSecrets(loggedInState), 'fresh verified sessions replace only their respective encrypted account cookies');
++  check(requests.filter(call => call.path === '/api/user/login').every(call => !call.hasCookie && !call.hasAuthorization), 'fresh login never reuses old Cookie or Bearer authentication');
++  for (const session of initialSessions.keys()) sessions.delete(session);
++  await evict();
++  const beforePolling = totalLogins();
++  const polled = await Promise.all([json(`/api/accounts/${first.id}/poll`, 'POST'), json(`/api/accounts/${second.id}/poll`, 'POST')]);
++  check(polled.every(account => account.lastStatus === 'ok') && totalLogins() === beforePolling, 'ordinary polling uses persisted fresh cookies after eviction and never performs login');
++
++  const legacy = await json('/api/accounts', 'POST', { name: 'PS legacy unconfigured', baseUrl: 'https://ps.air-outer.com', panelType: 'newapi', userId: '303', authType: 'cookie', credential: 'session=fixture-legacy', tags: ['自动签到'] });
++  const legacyState = await stored();
++  legacyState.accounts.find(account => account.id === legacy.id).checkinSupported = true;
++  await raw.exec('UPDATE hub_state SET value = ? WHERE id = 1', JSON.stringify(legacyState));
++  await evict();
++  const beforeUnconfigured = requests.length;
++  const missing = await json(`/api/accounts/${legacy.id}/checkin`, 'POST');
++  check(missing.lastCheckinStatus === 'error' && requests.length === beforeUnconfigured, 'legacy checkinSupported=true without a password cannot trigger any upstream request');
++  const timestamp = Date.UTC(2026, 11, 6, 0, 0, 0);
++  for (const key of ['nextPollAt', 'nextPriceAt']) await raw.exec('INSERT INTO hub_schedule(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, JSON.stringify(timestamp + 10 * 86400000));
++  await raw.exec('INSERT INTO hub_jobs(job_key,kind,account_id) VALUES (?,?,?)', 'legacy-pending-checkin', 'checkin', legacy.id);
++  const loginsBeforeCron = totalLogins();
++  const firstTick = await tick(timestamp);
++  const sameTick = await tick(timestamp);
++  check(firstTick.pending === 3 && sameTick.pending === 3, 'daily scheduler adds exactly the two configured rewards and excludes the legacy account');
++  const deadline = Date.now() + 20000;
++  let pending = firstTick.pending;
++  while (pending && Date.now() < deadline) {
++    await new Promise(resolve => setTimeout(resolve, 250));
++    pending = Number((await raw.exec('SELECT COUNT(*) AS n FROM hub_jobs'))[0].n);
++  }
++  check(pending === 0 && totalLogins() === loginsBeforeCron + 2 && !requests.slice(beforeUnconfigured).some(call => call.userId === '303'), 'alarms skip an already queued unconfigured reward and log in each configured account once');
++  await evict();
++  check((await tick(timestamp + 60000)).pending === 0 && totalLogins() === loginsBeforeCron + 2, 'persisted day markers prevent repeat reward logins after eviction');
++
++  for (const evidence of [false, undefined]) {
++    if (evidence === undefined) rewardEvidence.delete('101'); else rewardEvidence.set('101', evidence);
++    const before = loginCounts.get('101');
++    const beforeCredential = (await stored()).accounts.find(account => account.id === first.id).credential;
++    const uncertain = await json(`/api/accounts/${first.id}/checkin`, 'POST');
++    check(uncertain.lastStatus === 'error' && uncertain.lastCheckinStatus === 'error' && /未确认/.test(uncertain.lastCheckinMessage) && loginCounts.get('101') === before + 1, 'false or absent checked_in never preserves stale success or retries the login');
++    const after = (await stored()).accounts.find(account => account.id === first.id);
++    check(after.credential !== beforeCredential && after.lastCheckinStatus === 'error', 'identity-verified session persists even when reward issuance is unconfirmed');
++  }
++  await json('/api/accounts', 'POST', { ...accountPayload(fixtureUsers[1]), id: second.id, credential: '', loginPassword: '', loginRewardEnabled: false, loginUsername: 'different-fixture-username' });
++  check(!(await json('/api/dashboard')).accounts.find(account => account.id === second.id).hasLoginPassword, 'changing the login username clears the password associated with the previous identity');
++  await json('/api/accounts', 'POST', { ...accountPayload(fixtureUsers[0]), id: first.id, credential: '', loginPassword: '', clearLoginPassword: true });
++  const cleared = (await json('/api/dashboard')).accounts.find(account => account.id === first.id);
++  check(!cleared.hasLoginPassword && !cleared.loginRewardConfigured && !cleared.loginRewardEnabled, 'explicit password clearing also disables future login rewards');
++  check(requests.every(call => !['/api/user/logout', '/api/user/checkin', '/api/user/sign_in'].includes(call.path)), 'AgentRouter never sends logout or generic check-in requests');
++  check(noSecrets(await json('/api/logs')), 'login reward logs never disclose configured passwords');
++  console.log(`Login reward Workers checks passed: ${checks}`);
++} finally {
++  await mf.dispose();
++}
 --- /dev/null
 +++ b/cf-tests/runtime.mjs
 @@ -0,0 +1,266 @@
@@ -1686,9 +1923,10 @@
 +export default [];
 --- /dev/null
 +++ b/cf/scheduler.js
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,90 @@
 +import { readStore, writeStore } from '../src/store.js';
 +import { refreshModelCatalog, runAccount, shouldPoll } from '../src/runner.js';
++import { isLoginRewardSite, loginRewardReady } from '../src/newApiProtocol.js';
 +import { buildPriceLeaders, updatePriceWatchState } from '../src/price-alerts.js';
 +
 +export function initializeSql(sql) {
@@ -1704,6 +1942,7 @@
 +const enqueue = (sql, key, kind, id = null) => sql.exec('INSERT OR IGNORE INTO hub_jobs(job_key, kind, account_id) VALUES (?, ?, ?)', key, kind, id);
 +export const pendingJobs = sql => Number(sql.exec('SELECT COUNT(*) AS count FROM hub_jobs').toArray()[0].count);
 +const interval = value => Math.max(30, Number(value) || 30) * 60000;
++const canCheckin = account => account.panelType === 'generic' || !isLoginRewardSite(account.baseUrl) || loginRewardReady(account);
 +
 +// Runs in a synchronous SQLite transaction. Cron retries cannot enqueue the
 +// same batch twice, and the queue survives DO eviction and Worker redeployment.
@@ -1719,7 +1958,7 @@
 +    put(sql, 'nextPollAt', timestamp + interval(env.POLL_INTERVAL_MINUTES));
 +  }
 +  if (hour >= checkinHour && get(sql, 'lastCheckinDate', '') !== date) {
-+    for (const account of eligible) enqueue(sql, `checkin:${date}:${account.id}`, 'checkin', account.id);
++    for (const account of eligible.filter(canCheckin)) enqueue(sql, `checkin:${date}:${account.id}`, 'checkin', account.id);
 +    put(sql, 'lastCheckinDate', date);
 +  }
 +  const activePriceBatch = sql.exec("SELECT 1 FROM hub_jobs WHERE kind IN ('price', 'price-finalize') LIMIT 1").toArray().length;
@@ -1744,7 +1983,8 @@
 +    if (job.kind === 'poll' || job.kind === 'checkin') {
 +      // Recheck tag membership in case the user disabled polling after enqueue.
 +      const db = readStore();
-+      if (shouldPoll(db.accounts.find(a => a.id === job.account_id), db.pollTags || [])) await runAccount(job.account_id, job.kind);
++      const account = db.accounts.find(a => a.id === job.account_id);
++      if (shouldPoll(account, db.pollTags || []) && (job.kind !== 'checkin' || canCheckin(account))) await runAccount(job.account_id, job.kind);
 +    } else if (job.kind === 'price') {
 +      let failure = null;
 +      try { await refreshModelCatalog(job.account_id); } catch (error) { failure = error.message; }
@@ -1867,7 +2107,7 @@
 -  "name": "site-points-hub",
 -  "version": "1.0.0",
 +  "name": "checkin-hub-workers",
-+  "version": "1.0.3-cf.1",
++  "version": "1.1.0-cf.1",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -1875,7 +2115,7 @@
 -      "name": "site-points-hub",
 -      "version": "1.0.0",
 +      "name": "checkin-hub-workers",
-+      "version": "1.0.3-cf.1",
++      "version": "1.1.0-cf.1",
        "dependencies": {
          "express": "^5.1.0"
        },
@@ -4040,7 +4280,7 @@
 -  "name": "checkin-hub",
 -  "version": "1.0.0",
 +  "name": "checkin-hub-workers",
-+  "version": "1.0.3-cf.1",
++  "version": "1.1.0-cf.1",
    "private": true,
    "type": "module",
    "repository": {
@@ -4057,7 +4297,7 @@
 +    "build": "npm run prepare:cf && wrangler deploy --dry-run --outdir .build",
 +    "deploy": "npm run prepare:cf && wrangler deploy",
 +    "test:upstream": "node --test test/*.test.js",
-+    "test:workers": "node cf-tests/runtime.mjs",
++    "test:workers": "node cf-tests/runtime.mjs && node cf-tests/loginReward-runtime.mjs",
 +    "test": "npm run test:upstream && npm run test:storage && npm run build && npm run test:workers",
 +    "test:storage": "node cf-tests/storage.mjs"
    },
@@ -4075,24 +4315,68 @@
  }
 --- a/public/app.js
 +++ b/public/app.js
-@@ -67,6 +67,7 @@
+@@ -67,13 +67,14 @@
        <div class="top"><strong>${esc(a.name)}</strong><span class="drag-handle" title="拖动排序">⋮⋮</span><span class="status ${a.lastStatus === 'error' ? 'error' : ''}">${a.lastStatus === 'error' ? '异常' : a.lastStatus === 'ok' ? '正常' : '未运行'}</span></div>
        <div class="site-tags">${(a.tags || []).map(tag => `<span>${esc(tag)}</span>`).join('') || '<span class="empty-tag">未设置标签</span>'}</div>
        <a class="site-link" href="${esc(a.baseUrl)}" target="_blank" rel="noopener noreferrer">打开站点 ↗</a>
 +      ${a.userId ? `<span class="browser-badge">用户 ID：${esc(a.userId)}</span>` : ''}
        ${a.refreshMode === 'browser' ? '<span class="browser-badge">服务器浏览器续期</span>' : ''}
        ${a.source === 'browser-import' ? '<span class="browser-badge">浏览器导入</span>' : ''}
-       ${a.checkinSupported === true ? '<span class="checkin-badge">签到接口 ✅</span>' : a.checkinSupported === null && a.source === 'browser-import' ? '<span class="checkin-badge unknown">签到接口待验证</span>' : ''}
-@@ -278,13 +279,19 @@
- $('#cancel').onclick = () => $('#editor').close();
- function toggleFields() { const custom = $('#panelType').value === 'generic'; $('#simpleFields').classList.toggle('hidden', custom); $('#advancedFields').classList.toggle('hidden', !custom); }
+-      ${a.checkinSupported === true ? '<span class="checkin-badge">签到接口 ✅</span>' : a.checkinSupported === null && a.source === 'browser-import' ? '<span class="checkin-badge unknown">签到接口待验证</span>' : ''}
++      ${a.checkinMode === 'login' ? `<span class="checkin-badge ${a.loginRewardConfigured ? '' : 'unknown'}">每日登录奖励 · ${a.loginRewardConfigured ? '已配置' : '待配置账号密码'}</span>` : a.checkinSupported === true ? '<span class="checkin-badge">签到接口 ✅</span>' : a.checkinSupported === null && a.source === 'browser-import' ? '<span class="checkin-badge unknown">签到接口待验证</span>' : ''}
+       <div class="balance">${esc(a.balance ?? '—')}</div>
+       <div class="model-box"><strong>${esc(a.modelName || '尚未选择模型')}</strong><span>${esc(priceWithEstimate(a.modelPrice) || (a.hasApiKey ? '点击选择模型并查看价格' : '请先编辑并填写 API Key'))}</span></div>
+       <p class="meta">${a.lastError ? (a.lastErrorKind ? `<b>${errorKindLabel(a.lastErrorKind)}</b>：` : '') + esc(a.lastError) : a.lastCheckinMessage ? esc(a.lastCheckinMessage) : a.lastCheckedAt ? '更新于 ' + new Date(a.lastCheckedAt).toLocaleString() : '等待首次刷新'}</p>
+-      <div class="card-actions"><button onclick="run('${a.id}','poll')">刷新</button><button class="secondary" onclick="run('${a.id}','checkin')">签到</button><button class="ghost" onclick="openTagPicker('${a.id}')">选择标签</button><button class="ghost" onclick="openModels('${a.id}')">选择模型</button><button class="ghost" onclick="testModel('${a.id}',this)">测试模型</button>${a.refreshMode === 'browser' ? `<button class="ghost" onclick="openServerBrowser('${a.id}')">浏览器登录</button>` : ''}<button class="ghost" onclick="edit('${a.id}')">编辑</button><button class="ghost" onclick="removeAccount('${a.id}')">删除</button></div>
++      <div class="card-actions"><button onclick="run('${a.id}','poll')">刷新</button><button class="secondary" onclick="run('${a.id}','checkin')">${a.checkinMode === 'login' ? '重新登录领奖' : '签到'}</button><button class="ghost" onclick="openTagPicker('${a.id}')">选择标签</button><button class="ghost" onclick="openModels('${a.id}')">选择模型</button><button class="ghost" onclick="testModel('${a.id}',this)">测试模型</button>${a.refreshMode === 'browser' ? `<button class="ghost" onclick="openServerBrowser('${a.id}')">浏览器登录</button>` : ''}<button class="ghost" onclick="edit('${a.id}')">编辑</button><button class="ghost" onclick="removeAccount('${a.id}')">删除</button></div>
+     </article>`).join('') : `<article class="panel"><p>${activeFilter ? '这个标签下还没有站点。' : '还没有站点，先添加一个。'}</p></article>`;
+ }
+ 
+@@ -275,26 +276,80 @@
+   catch (error) { alert(error.message); }
+ };
+ $('#add').onclick = () => { const form = $('#accountForm'); form.reset(); form.elements.id.value = ''; $('#accountSaveError').textContent = ''; toggleFields(); $('#editor').showModal(); };
+-$('#cancel').onclick = () => $('#editor').close();
+-function toggleFields() { const custom = $('#panelType').value === 'generic'; $('#simpleFields').classList.toggle('hidden', custom); $('#advancedFields').classList.toggle('hidden', !custom); }
++$('#cancel').onclick = () => { $('#accountForm').elements.loginPassword.value = ''; $('#editor').close(); };
++function isLoginRewardUrl(value) {
++  try {
++    const url = new URL(value);
++    return url.origin === 'https://ps.air-outer.com' && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
++  } catch { return false; }
++}
++function toggleFields() {
++  const form = $('#accountForm');
++  const custom = $('#panelType').value === 'generic';
++  const loginReward = !custom && isLoginRewardUrl(form.elements.baseUrl.value);
++  $('#simpleFields').classList.toggle('hidden', custom);
++  $('#advancedFields').classList.toggle('hidden', !custom);
++  $('#loginRewardFields').classList.toggle('hidden', !loginReward);
++  for (const name of ['loginUsername', 'loginPassword', 'loginRewardEnabled', 'clearLoginPassword']) form.elements[name].disabled = !loginReward;
++  const current = accounts.find(account => account.id === form.elements.id.value);
++  $('#loginPasswordStatus').textContent = current?.hasLoginPassword ? '已保存登录密码；留空可保留，填写新密码可替换。' : '尚未保存登录密码。';
++}
  $('#panelType').onchange = toggleFields;
++$('#accountForm').elements.baseUrl.oninput = toggleFields;
++$('#accountForm').elements.clearLoginPassword.onchange = event => {
++  if (event.target.checked) {
++    $('#accountForm').elements.loginRewardEnabled.checked = false;
++    $('#accountForm').elements.loginPassword.value = '';
++  }
++};
 +function accountFormValues(values) {
 +  const result = { ...values };
 +  if (result.panelType === 'generic') result.credential = result.genericCredential;
 +  else result.authType = result.newapiAuthType === 'bearer' ? 'bearer' : 'cookie';
 +  delete result.genericCredential;
 +  delete result.newapiAuthType;
++  if (result.panelType !== 'generic' && isLoginRewardUrl(result.baseUrl)) {
++    result.clearLoginPassword = result.clearLoginPassword === 'on' || result.clearLoginPassword === true;
++    result.loginRewardEnabled = !result.clearLoginPassword && (result.loginRewardEnabled === 'on' || result.loginRewardEnabled === true);
++    if (result.clearLoginPassword) result.loginPassword = '';
++  } else {
++    for (const key of ['loginUsername', 'loginPassword', 'loginRewardEnabled', 'clearLoginPassword']) delete result[key];
++  }
 +  return result;
 +}
  $('#accountForm').onsubmit = async event => {
@@ -4106,15 +4390,58 @@
    button.disabled = true; button.textContent = '正在保存…';
    try {
      await api('/api/accounts', { method: 'POST', body: JSON.stringify(values) });
-@@ -293,7 +300,7 @@
++    event.target.elements.loginPassword.value = '';
+     $('#editor').close(); await load();
+   } catch (error) { $('#accountSaveError').textContent = error.message; }
    finally { button.disabled = false; button.textContent = '保存'; }
  };
  
 -window.edit = id => { const account = accounts.find(x => x.id === id), form = $('#accountForm'); form.reset(); $('#accountSaveError').textContent = ''; Object.entries(account).forEach(([key, value]) => { if (form.elements[key]) form.elements[key].value = value ?? ''; }); toggleFields(); $('#editor').showModal(); };
-+window.edit = id => { const account = accounts.find(x => x.id === id), form = $('#accountForm'); form.reset(); $('#accountSaveError').textContent = ''; Object.entries(account).forEach(([key, value]) => { if (form.elements[key]) form.elements[key].value = value ?? ''; }); form.elements.newapiAuthType.value = account.authType === 'bearer' ? 'bearer' : 'cookie'; toggleFields(); $('#editor').showModal(); };
- window.run = async (id, action) => { try { await api(`/api/accounts/${id}/${action}`, { method: 'POST' }); } catch (error) { alert(error.message); } load(); };
+-window.run = async (id, action) => { try { await api(`/api/accounts/${id}/${action}`, { method: 'POST' }); } catch (error) { alert(error.message); } load(); };
++window.edit = id => {
++  const account = accounts.find(x => x.id === id), form = $('#accountForm');
++  form.reset(); $('#accountSaveError').textContent = '';
++  Object.entries(account).forEach(([key, value]) => {
++    const field = form.elements[key];
++    if (!field || key === 'loginPassword') return;
++    if (field.type === 'checkbox') field.checked = value === true;
++    else field.value = value ?? '';
++  });
++  form.elements.loginPassword.value = '';
++  form.elements.newapiAuthType.value = account.authType === 'bearer' ? 'bearer' : 'cookie';
++  toggleFields(); $('#editor').showModal();
++};
++window.run = async (id, action) => {
++  const account = accounts.find(item => item.id === id);
++  if (action === 'checkin' && account?.checkinMode === 'login' && !account.loginRewardConfigured) return window.edit(id);
++  try { await api(`/api/accounts/${id}/${action}`, { method: 'POST' }); } catch (error) { alert(error.message); }
++  load();
++};
  window.openServerBrowser = async id => {
    const browserWindow = window.open('about:blank', 'sitePointsServerBrowser');
+   try {
+@@ -390,6 +445,12 @@
+ window.removeAccount = async id => { if (confirm('确定删除这个站点？')) { await api(`/api/accounts/${id}`, { method: 'DELETE' }); load(); } };
+ async function runBatch(action, button) {
+   const targets = activeFilter ? accounts.filter(account => (account.tags || []).includes(activeFilter)) : [...accounts];
++  const skipped = action === 'checkin' ? targets.filter(account => account.checkinMode === 'login' && !account.loginRewardConfigured).length : 0;
++  if (skipped) {
++    for (let index = targets.length - 1; index >= 0; index--) if (targets[index].checkinMode === 'login' && !targets[index].loginRewardConfigured) targets.splice(index, 1);
++  }
++  const skippedMessage = skipped ? ` 已跳过 ${skipped} 个待配置登录奖励账号，请编辑填写用户名和密码。` : '';
++  if (skipped && !targets.length) { $('#batchProgress').textContent = skippedMessage.trim(); return; }
+   if (!targets.length) return alert('当前筛选下没有可执行的站点。');
+   const original = button.textContent; let ok = 0; let failed = 0; button.disabled = true;
+   try {
+@@ -400,7 +461,7 @@
+       try { const result = await api(`/api/accounts/${account.id}/${action}`, { method: 'POST' }); result.lastStatus === 'error' ? failed += 1 : ok += 1; }
+       catch { failed += 1; }
+     }
+-    $('#batchProgress').textContent = `执行完成：成功 ${ok} 个，失败 ${failed} 个。`;
++    $('#batchProgress').textContent = `执行完成：成功 ${ok} 个，失败 ${failed} 个。${skippedMessage}`;
+     await load();
+   } finally { button.disabled = false; button.textContent = original; }
+ }
 --- a/public/index.html
 +++ b/public/index.html
 @@ -9,13 +9,13 @@
@@ -4133,12 +4460,20 @@
      <section class="filter-panel"><strong>标签筛选</strong><div id="filterTags" class="poll-tags"></div><span class="hint">筛选后直接拖动卡片，调整站点及轮询顺序。</span></section>
      <section class="filter-panel import-panel"><strong>浏览器导入</strong><span id="importTokenStatus" class="hint">加载中…</span><button id="genImportToken">生成导入 Token</button><button id="revokeImportToken" class="ghost hidden">吊销</button><label class="import-setting"><input type="checkbox" id="autoCheckinOnImport" checked> 浏览器导入后自动加入签到队列</label><span class="hint">在浏览器扩展中填入积分台地址与导入 Token，即可把已登录的 New API / One API 站点一键收编。</span><div id="importTokenValue" class="import-token-value hidden"></div><div id="importRecords" class="poll-tags"></div></section>
      <div class="actions"><button id="pollAll">刷新筛选站点</button><button id="checkinAll" class="secondary">签到筛选站点</button><span id="batchProgress" class="batch-progress"></span><button id="add" class="ghost">＋ 添加站点</button></div>
-@@ -54,15 +54,15 @@
+@@ -54,15 +54,23 @@
      <label>站点地址<input name="baseUrl" type="url" required placeholder="https://api.example.com"></label>
      <label>公开邀请链接<input name="inviteUrl" type="url" placeholder="https://example.com/register?aff=...；留空则不公开"></label>
      <p class="hint">公开页只显示上面的“显示名称”，不会暴露站点地址、余额、凭据、Key 或模型信息。</p>
 -    <div id="simpleFields"><div class="grid"><label>用户 ID<input name="userId" placeholder="个人中心显示的数字 ID"></label><label>登录 Cookie<input name="credential" class="credential" type="password" placeholder="留空则保留原 Cookie"></label></div><p class="hint">自动使用 Cookie + New-Api-User 请求头，并读取站点货币设置。</p></div>
 +    <div id="simpleFields"><div class="grid"><label>用户 ID<input name="userId" placeholder="个人中心显示的数字 ID"></label><label>认证方式<select name="newapiAuthType"><option value="cookie">Cookie</option><option value="bearer">Bearer Token</option></select></label></div><label>登录凭据<input name="credential" class="credential" type="password" placeholder="填写 Cookie 或所选认证方式的登录 Token；留空则保留"></label><p class="hint">使用所选认证方式和用户 ID 查询余额、签到。Bearer Token 来自网站登录状态；切换认证方式时请填写对应的新凭据。</p></div>
++    <div id="loginRewardFields" class="hidden">
++      <h2 class="form-section">每日登录奖励</h2>
++      <p class="hint">这个站在重新登录时发放奖励。两个账号请分别填写各自的用户名和密码，保存后可点击“重新登录领奖”验证。</p>
++      <div class="grid"><label>站点用户名<input name="loginUsername" autocomplete="off" placeholder="该用户 ID 对应的登录用户名"></label><label>站点登录密码<input name="loginPassword" type="password" autocomplete="new-password" placeholder="留空则保留已保存的密码"></label></div>
++      <p id="loginPasswordStatus" class="hint"></p>
++      <div class="tag-choices"><label><input name="loginRewardEnabled" type="checkbox">启用每日重新登录领奖</label><label><input name="clearLoginPassword" type="checkbox">清除已保存的登录密码并停用</label></div>
++      <p class="hint">密码加密保存在你自己的积分台，仅用于此站登录。启用后按积分台每日任务执行；站点明确确认新增奖励才记录为领取成功。</p>
++    </div>
      <div id="advancedFields" class="hidden">
        <div class="grid"><label>余额接口<input name="balancePath" placeholder="/api/user"></label><label>余额字段<input name="balanceField" value="balance" placeholder="data.points"></label></div>
        <div class="grid"><label>余额除数<input name="balanceDivisor" value="1" inputmode="decimal"></label><label>签到接口<input name="checkinPath" placeholder="/api/checkin"></label></div>
@@ -4288,7 +4623,7 @@
 +import { call, DEFAULT_BROWSER_USER_AGENT, formatQuota, isHtmlResponse, newApiAuthHeaders, readRemainingQuota, safeUrl } from './runner.js';
  import { getRegistry } from '../adapters/registry.js';
  import { createAdapterContext } from '../adapters/context.js';
-+import { newApiCheckinPath } from './newApiProtocol.js';
++import { isLoginRewardSite, newApiCheckinPath } from './newApiProtocol.js';
 +import { normalizeBrowserCookie, normalizeBrowserUserAgent } from './browserSession.js';
  
  const AUTO_CHECKIN_TAG = '自动签到';
@@ -4320,9 +4655,11 @@
  
  const importRateBuckets = new Map();
  let importChain = Promise.resolve();
-@@ -57,14 +81,17 @@
+@@ -56,15 +80,19 @@
+ // 只做无副作用探测：绝不用 POST 触发签到。GET 404 在部分框架下无法区分
  // “路由不存在”和“方法不允许”，所以返回 true（确认支持）/ null（未确认）。
  async function probeCheckinEndpoint(account) {
++  if (isLoginRewardSite(account.baseUrl)) return false;
    try {
 -    const url = await safeUrl(account.baseUrl, '/api/user/checkin');
 +    const url = await safeUrl(account.baseUrl, newApiCheckinPath(account.baseUrl));
@@ -4342,7 +4679,7 @@
      return null;
    } catch {
      return null;
-@@ -76,6 +103,8 @@
+@@ -76,10 +104,12 @@
    try { statusData = await call(account, '/api/status', 'GET', 'public'); } catch {}
    const self = await call(account, '/api/user/self', 'GET', 'newapi');
    if (self?.success === false) throw new Error(self?.message || '站点返回登录失败');
@@ -4351,7 +4688,12 @@
    const rawBalance = readRemainingQuota(self);
    if (rawBalance === undefined) throw new Error(self?.message || '登录验证失败：余额响应中没有 data.quota');
    const statusHint = JSON.stringify(statusData).match(/"(checkin[_-]?enabled|checkinEnabled|sign[_-]?in[_-]?enabled)"\s*:\s*(true|1)/i);
-@@ -97,12 +126,19 @@
+-  const checkinSupported = statusHint ? true : await probeCheckinEndpoint(account);
++  const checkinSupported = isLoginRewardSite(account.baseUrl) ? false : statusHint ? true : await probeCheckinEndpoint(account);
+   return {
+     balance: formatQuota(rawBalance, statusData, account.currency || 'auto'),
+     rawBalance,
+@@ -97,12 +127,19 @@
    const baseUrl = String(body.baseUrl || '').trim().replace(/\/+$/, '');
    const requestedAdapter = String(body.adapterId || '').trim();
    const knownAdapter = requestedAdapter && getRegistry().get(requestedAdapter) ? requestedAdapter : '';
@@ -4373,7 +4715,7 @@
      name: String(body.name || '').trim().slice(0, 60),
      tags: sanitizedTags(body.tags)
    };
-@@ -143,17 +179,29 @@
+@@ -143,17 +180,29 @@
    }
  
    app.get('/api/import/check', importAuth, (req, res) => {
@@ -4408,7 +4750,7 @@
        await safeUrl(payload.baseUrl, '/');
      } catch (error) {
        return res.status(400).json({ error: `站点地址无效：${error.message}` });
-@@ -163,15 +211,18 @@
+@@ -163,15 +212,18 @@
  
      const probe = {
        baseUrl: payload.baseUrl, panelType: payload.panelType, userId: payload.userId,
@@ -4431,7 +4773,7 @@
          const result = await adapter.run(createAdapterContext(probe, { dryRun: true }), probe, 'poll');
          verification = { balance: result.balance, rawBalance: result.rawBalance, checkinSupported: await probeCheckinEndpoint(probe) };
        } else {
-@@ -187,12 +238,20 @@
+@@ -187,12 +239,20 @@
          try {
            resolve(mutateStore(db => {
              const now = new Date().toISOString();
@@ -4455,7 +4797,7 @@
                adapterId: payload.adapterId || (payload.panelType === 'generic' ? 'generic-json' : 'new-api'),
                tags: [...new Set([...(old?.tags || []), ...payload.tags])].slice(0, 10),
                source: 'browser-import',
-@@ -237,6 +296,10 @@
+@@ -237,6 +297,10 @@
        });
      });
      if (outcome.error) return res.status(400).json({ error: outcome.error });
@@ -4466,11 +4808,13 @@
  
      recordImport(outcome.account.name, payload.baseUrl, outcome.result, verification.balance);
      mutateStore(db => { if (db.importToken) db.importToken.lastUsedAt = new Date().toISOString(); });
-@@ -246,7 +309,7 @@
+@@ -245,8 +309,8 @@
+       result: outcome.result,
        existed: outcome.result !== 'created',
        autoTagged: Boolean(outcome.autoTagged),
-       verification: { balance: verification.balance, checkinSupported: verification.checkinSupported },
+-      verification: { balance: verification.balance, checkinSupported: verification.checkinSupported },
 -      account: { id: outcome.account.id, name: outcome.account.name, adapterId: outcome.account.adapterId }
++      verification: { balance: verification.balance, checkinSupported: verification.checkinSupported, checkinMode: isLoginRewardSite(payload.baseUrl) ? 'login' : 'endpoint' },
 +      account: { id: outcome.account.id, name: outcome.account.name, userId: outcome.account.userId, adapterId: outcome.account.adapterId }
      });
    });
@@ -4531,11 +4875,95 @@
          } catch (error) {
            errors.push(`${account.name}: ${error.message}`);
 --- /dev/null
++++ b/src/loginReward.js
+@@ -0,0 +1,67 @@
++import { decrypt, encrypt } from './store.js';
++import { DEFAULT_BROWSER_USER_AGENT, isHtmlResponse, readRemainingQuota, safeUrl } from './runner.js';
++import { loginRewardReady } from './newApiProtocol.js';
++
++const userId = value => /^\d{1,20}$/.test(String(value ?? '')) ? String(value).replace(/^0+(?=\d)/, '') : '';
++
++// Authentication responses may echo secrets. Never include their bodies, headers,
++// network exception text, or credentials in an error sent to logs or the client.
++async function requestJson(baseUrl, path, options, label) {
++  let response;
++  let text;
++  try {
++    const url = await safeUrl(baseUrl, path);
++    response = await fetch(url, { ...options, redirect: 'manual', signal: AbortSignal.timeout(15000) });
++    text = await response.text();
++  } catch { throw new Error(`${label}网络请求失败，未自动重试`); }
++  if (response.status >= 300 && response.status < 400) throw new Error(`${label}发生重定向，已停止且未自动重试`);
++  if (isHtmlResponse(text, response.headers.get('content-type') || '')) throw new Error(`${label}返回访问验证页，请在网站完成验证后再试 (HTTP ${response.status})`);
++  if (!response.ok) throw new Error(`${label}失败 (HTTP ${response.status})，请检查网页登录和奖励设置`);
++  let data;
++  try { data = JSON.parse(text); } catch { throw new Error(`${label}没有返回有效 JSON`); }
++  if (!data || typeof data !== 'object' || data.success !== true || data.ok === false) throw new Error(`${label}未通过，请检查账号密码或网站验证要求`);
++  return { data, headers: response.headers };
++}
++
++function sessionCookie(headers) {
++  const values = typeof headers.getSetCookie === 'function' ? headers.getSetCookie() : [headers.get('set-cookie') || ''];
++  const sessions = values.flatMap(value => [...value.matchAll(/(?:^|,\s*)session=([^;,\s]+)(?=;|,|$)/g)].map(match => match[1]));
++  if (!sessions.length || new Set(sessions).size !== 1 || sessions[0].length > 16000 || /[\x00-\x1f\x7f]/.test(sessions[0])) {
++    throw new Error('登录没有返回可验证的会话 Cookie，原账号凭据未替换');
++  }
++  return `session=${sessions[0]}`;
++}
++
++export async function performLoginReward(account) {
++  if (!loginRewardReady(account)) throw new Error('每日登录奖励尚未配置：请在账号设置填写用户名和密码并启用');
++  const expectedId = userId(account.userId);
++  if (!expectedId) throw new Error('每日登录奖励缺少有效用户 ID，请重新导入账号');
++  let password;
++  try { password = decrypt(account.loginPassword); } catch { throw new Error('登录密码无法解密，请重新保存密码'); }
++  if (!password) throw new Error('每日登录奖励尚未配置有效密码');
++  const baseUrl = 'https://ps.air-outer.com';
++  const headers = { accept: 'application/json', 'user-agent': DEFAULT_BROWSER_USER_AGENT, referer: `${baseUrl}/login` };
++  const status = await requestJson(baseUrl, '/api/status', { method: 'GET', headers }, '登录能力检查');
++  if (status.data.data?.turnstile_check === true) throw new Error('网站要求人机验证，无法自动登录，请在网站完成登录');
++  // A fresh server-side login does not log out or reuse the user's browser session.
++  const login = await requestJson(baseUrl, '/api/user/login', {
++    method: 'POST', headers: { ...headers, 'content-type': 'application/json', origin: baseUrl },
++    body: JSON.stringify({ username: account.loginUsername.trim(), password })
++  }, '每日奖励登录');
++  password = '';
++  if (userId(login.data.data?.id) !== expectedId) throw new Error('登录账号与保存的用户 ID 不一致，原账号凭据未替换');
++  const cookie = sessionCookie(login.headers);
++  const self = await requestJson(baseUrl, '/api/user/self', {
++    method: 'GET', headers: { ...headers, cookie, 'new-api-user': expectedId }
++  }, '登录身份复核');
++  const rawBalance = readRemainingQuota(self.data);
++  if (userId(self.data.data?.id) !== expectedId || rawBalance === undefined) throw new Error('新登录会话的用户 ID 或余额验证失败，原账号凭据未替换');
++  account.credential = encrypt(cookie);
++  account.authType = 'cookie';
++  account.authTypeVerified = true;
++  account.headerName = '';
++  account.browserCookie = '';
++  account.refreshCookie = '';
++  if (login.data.data?.checked_in !== true) throw new Error('登录成功但奖励未确认，可能今日已领取');
++  return { self: self.data, rawBalance, config: status.data, checkin: { status: 'ok', message: '重新登录成功，站点确认已发放每日奖励' } };
++}
+--- /dev/null
 +++ b/src/newApiProtocol.js
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,22 @@
 +// AnyRouter uses a distinct check-in route. Restrict this compatibility rule to
 +// its exact public hostname; arbitrary imported sites keep the New API route.
++export function isLoginRewardSite(baseUrl) {
++  try {
++    const url = new URL(baseUrl);
++    return url.origin === 'https://ps.air-outer.com' && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
++  } catch { return false; }
++}
++
++export function loginRewardReady(account) {
++  return Boolean(account && account.panelType !== 'generic' && isLoginRewardSite(account.baseUrl)
++    && account.loginRewardEnabled === true && typeof account.loginUsername === 'string' && account.loginUsername.trim()
++    && typeof account.loginPassword === 'string' && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(account.loginPassword));
++}
++
 +export function newApiCheckinPath(baseUrl) {
++  if (isLoginRewardSite(baseUrl)) throw new Error('该站点通过重新登录领取每日奖励，不支持普通签到接口');
 +  try {
 +    if (new URL(baseUrl).hostname === 'anyrouter.top') return '/api/user/sign_in';
 +  } catch {}
@@ -4543,19 +4971,20 @@
 +}
 --- a/src/runner.js
 +++ b/src/runner.js
-@@ -6,8 +6,11 @@
+@@ -6,8 +6,12 @@
  import { createAdapterContext } from '../adapters/context.js';
  import { classifyFailure } from '../adapters/failures.js';
  import { notifySafe } from '../notifiers/registry.js';
 +import { browserSessionHeaders } from './browserSession.js';
 +import { anyRouterChallengeCookie, mergeAnyRouterCookies } from './anyrouterChallenge.js';
++import { isLoginRewardSite, loginRewardReady } from './newApiProtocol.js';
  
  const failureStreaks = new Map();
 +export const DEFAULT_BROWSER_USER_AGENT = 'Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36 Edg/136.0.0.0';
  
  const accountRunQueues = new Map();
  
-@@ -93,25 +96,80 @@
+@@ -93,25 +97,80 @@
    return /text\/html/i.test(contentType) || /^\s*(?:<!doctype\s+html|<html\b)/i.test(String(text));
  }
  
@@ -4641,7 +5070,7 @@
    let data;
    try { data = JSON.parse(text); } catch {
      const html = isHtmlResponse(text, response.headers.get('content-type') || '');
-@@ -119,7 +177,7 @@
+@@ -119,7 +178,7 @@
      if ((html || loginRedirect) && !retried && panelType === 'generic' && await refreshBearer(account)) {
        return call(account, endpoint, method, panelType, true);
      }
@@ -4650,7 +5079,7 @@
    }
    if (isExpiredAuthentication(response.status, data) && !retried && panelType === 'generic' && await refreshBearer(account)) {
      return call(account, endpoint, method, panelType, true);
-@@ -127,6 +185,10 @@
+@@ -127,6 +186,10 @@
    if (!response.ok) {
      const message = data?.error?.message || data?.error || data?.message || data?.msg;
      throw new Error(message ? `${message} (HTTP ${response.status})` : `HTTP ${response.status}`);
@@ -4661,25 +5090,69 @@
    }
    return data;
  }
-@@ -436,6 +498,7 @@
+@@ -436,6 +499,10 @@
    if (!account || !account.enabled) throw new Error('账户不存在或已停用');
    const originalCredential = account.credential;
    const originalRefreshCookie = account.refreshCookie;
 +  const originalBrowserCookie = account.browserCookie;
++  const loginRewardRun = action === 'checkin' && account.panelType !== 'generic' && isLoginRewardSite(account.baseUrl);
++  const loginSessionFields = ['baseUrl', 'userId', 'panelType', 'adapterId', 'credential', 'authType', 'authTypeVerified', 'headerName', 'browserCookie', 'browserUserAgent', 'refreshCookie', 'loginUsername', 'loginPassword', 'loginRewardEnabled', 'enabled'];
++  const originalLoginSession = Object.fromEntries(loginSessionFields.map(field => [field, account[field]]));
    const previousBalanceRaw = account.balanceRaw;
    const startedAt = new Date().toISOString();
    let run;
-@@ -490,6 +553,7 @@
+@@ -472,6 +539,11 @@
+     account.lastError = error.message;
+     account.lastErrorKind = kind;
+     account.lastCheckedAt = new Date().toISOString();
++    if (action === 'checkin') {
++      account.lastCheckinAt = account.lastCheckedAt;
++      account.lastCheckinStatus = 'error';
++      account.lastCheckinMessage = error.message;
++    }
+     const streak = (failureStreaks.get(id) || 0) + 1;
+     failureStreaks.set(id, streak);
+     run = { id: crypto.randomUUID(), accountId: id, action, status: 'error', errorKind: kind, message: error.message, startedAt };
+@@ -481,7 +553,8 @@
+   }
+   return mutateStore(latest => {
+     const saved = latest.accounts.find(x => x.id === id);
+-    if (saved) {
++    const loginSessionUnchanged = saved && loginSessionFields.every(field => saved[field] === originalLoginSession[field]);
++    if (saved && (!loginRewardRun || loginSessionUnchanged)) {
+       for (const field of ['balance', 'balanceRaw', 'quotaPerUnit', 'detectedType', 'adapterId', 'lastStatus', 'lastError', 'lastErrorKind', 'lastCheckedAt', 'lastCheckinAt', 'lastCheckinStatus', 'lastCheckinMessage']) {
+         if (Object.hasOwn(account, field)) saved[field] = account[field];
+       }
+@@ -490,8 +563,15 @@
            billing: 'call', price: saved.modelPrice.price, priceUnit: saved.modelPrice.priceUnit
          });
        }
-+      if (account.browserCookie !== originalBrowserCookie && saved.browserCookie === originalBrowserCookie && saved.credential === originalCredential && saved.baseUrl === account.baseUrl && saved.authType === account.authType && saved.userId === account.userId) saved.browserCookie = account.browserCookie;
-       if (account.credential !== originalCredential && saved.credential === originalCredential) saved.credential = account.credential;
-       if (account.refreshCookie !== originalRefreshCookie && saved.refreshCookie === originalRefreshCookie) saved.refreshCookie = account.refreshCookie;
+-      if (account.credential !== originalCredential && saved.credential === originalCredential) saved.credential = account.credential;
+-      if (account.refreshCookie !== originalRefreshCookie && saved.refreshCookie === originalRefreshCookie) saved.refreshCookie = account.refreshCookie;
++      if (loginRewardRun) {
++        if (loginSessionUnchanged) {
++          for (const field of ['credential', 'authType', 'authTypeVerified', 'headerName', 'browserCookie', 'refreshCookie']) saved[field] = account[field];
++        }
++      } else {
++        if (account.browserCookie !== originalBrowserCookie && saved.browserCookie === originalBrowserCookie && saved.credential === originalCredential && saved.baseUrl === account.baseUrl && saved.authType === account.authType && saved.userId === account.userId) saved.browserCookie = account.browserCookie;
++        if (account.credential !== originalCredential && saved.credential === originalCredential) saved.credential = account.credential;
++        if (account.refreshCookie !== originalRefreshCookie && saved.refreshCookie === originalRefreshCookie) saved.refreshCookie = account.refreshCookie;
++      }
      }
+     latest.runs.unshift(run);
+     latest.runs = latest.runs.slice(0, 5000);
+@@ -510,7 +590,7 @@
+ 
+ export async function runAll(action = 'poll') {
+   const db = readStore();
+-  const ids = db.accounts.filter(account => shouldPoll(account, db.pollTags || [])).map(x => x.id);
++  const ids = db.accounts.filter(account => shouldPoll(account, db.pollTags || []) && (action !== 'checkin' || !isLoginRewardSite(account.baseUrl) || account.panelType === 'generic' || loginRewardReady(account))).map(x => x.id);
+   const results = [];
+   for (const id of ids) {
+     try { results.push({ status: 'fulfilled', value: await runAccount(id, action) }); }
 --- a/src/server.js
 +++ b/src/server.js
-@@ -1,8 +1,10 @@
+@@ -1,8 +1,11 @@
  import express from 'express';
  import crypto from 'node:crypto';
 -import net from 'node:net';
@@ -4688,16 +5161,18 @@
 -import { estimateAccountCalls, refreshModelCatalog, refreshModelPrice, runAccount, runAll, safeUrl, testModelConnection } from './runner.js';
 +import { estimateAccountCalls, newApiAuthType, refreshModelCatalog, refreshModelPrice, runAccount, runAll, safeUrl, testModelConnection } from './runner.js';
 +import { APP_VERSION } from './version.js';
++import { isLoginRewardSite, loginRewardReady } from './newApiProtocol.js';
 +import { normalizeBrowserCookie, normalizeBrowserUserAgent, sameOrigin } from './browserSession.js';
  import { installGateway } from './gateway.js';
  import { createSession, validSession } from './session.js';
  import { installImportRoutes } from './browserImport.js';
-@@ -14,12 +16,15 @@
+@@ -14,12 +17,16 @@
  import { browserAvailable, openBrowserLogin } from './browser.js';
  import { clearPriceAlerts, markPriceAlertsRead, priceAlertsView, scanPriceAlerts } from './price-alerts.js';
  
-+function accountView({ credential, browserCookie, refreshCookie, pricingCookie, apiKey, models, ...account }) {
-+  return { ...account, authType: account.panelType === 'generic' ? account.authType : newApiAuthType({ ...account, credential }), hasCredential: Boolean(credential), hasBrowserCookie: Boolean(browserCookie), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0 };
++function accountView({ credential, browserCookie, loginPassword, refreshCookie, pricingCookie, apiKey, models, ...account }) {
++  const loginReward = account.panelType !== 'generic' && isLoginRewardSite(account.baseUrl);
++  return { ...account, checkinMode: loginReward ? 'login' : 'endpoint', loginRewardConfigured: loginRewardReady({ ...account, loginPassword }), hasLoginPassword: Boolean(loginPassword), authType: account.panelType === 'generic' ? account.authType : newApiAuthType({ ...account, credential }), hasCredential: Boolean(credential), hasBrowserCookie: Boolean(browserCookie), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0 };
 +}
 +
 +export function createApp({ password = process.env.ADMIN_PASSWORD || 'admin', sessionSecret = process.env.APP_SECRET || 'development-only-secret', staticFiles = false } = {}) {
@@ -4712,7 +5187,7 @@
  installGateway(app);
  
  function cookies(req) { return Object.fromEntries((req.headers.cookie || '').split(';').filter(Boolean).map(x => x.trim().split('='))); }
-@@ -44,8 +49,8 @@
+@@ -44,8 +51,8 @@
      res.json({ match: { adapterId: match.adapterId, confidence: match.confidence, reasons: match.reasons || [] }, discovery });
    } catch (error) { res.status(400).json({ error: error.message }); }
  });
@@ -4723,7 +5198,7 @@
  app.use('/browser', auth, express.static(process.env.BROWSER_WEB_ROOT || '/usr/share/novnc'));
  app.get('/api/public/invites', (_req, res) => {
    const db = readStore();
-@@ -69,7 +74,7 @@
+@@ -69,7 +76,7 @@
  app.get('/api/dashboard', auth, (_req, res) => {
    const db = readStore();
    const tags = [...new Set([...(db.tags || []), ...db.accounts.flatMap(account => account.tags || [])])];
@@ -4732,7 +5207,7 @@
  });
  app.get('/api/stats', auth, (_req, res) => {
    const db = readStore();
-@@ -96,10 +101,29 @@
+@@ -96,15 +103,50 @@
    const b = req.body;
    if (!b.name || !b.baseUrl) return res.status(400).json({ error: '名称和站点地址必填' });
    const db = readStore(); const old = b.id && db.accounts.find(x => x.id === b.id);
@@ -4754,17 +5229,38 @@
 +  } catch (error) { return res.status(400).json({ error: error.message }); }
 +  if (authType !== 'bearer' || panelType === 'generic') browserCookie = '';
 +  if (panelType === 'generic') browserUserAgent = '';
++  const loginRewardSite = panelType !== 'generic' && isLoginRewardSite(b.baseUrl);
++  const sameLoginIdentity = old && loginRewardSite && sameOrigin(old.baseUrl, b.baseUrl) && String(old.userId || '').trim() === String(b.userId || '').trim();
++  const loginUsername = loginRewardSite ? String(b.loginUsername ?? (sameLoginIdentity ? old.loginUsername || '' : '')).trim() : '';
++  const suppliedLoginPassword = b.loginPassword ?? '';
++  if (typeof suppliedLoginPassword !== 'string' || suppliedLoginPassword.length > 4096 || loginUsername.length > 200 || /[\x00-\x1f\x7f]/.test(loginUsername)) return res.status(400).json({ error: '登录账号或密码格式无效或长度超限' });
++  if (b.loginRewardEnabled !== undefined && typeof b.loginRewardEnabled !== 'boolean') return res.status(400).json({ error: '每日登录奖励开关必须是布尔值' });
++  if (!loginRewardSite && (suppliedLoginPassword || b.loginRewardEnabled === true)) return res.status(400).json({ error: '用户名密码登录领奖仅支持 https://ps.air-outer.com' });
++  const loginPassword = !loginRewardSite || b.clearLoginPassword === true ? '' : suppliedLoginPassword ? encrypt(suppliedLoginPassword) : sameLoginIdentity && loginUsername === old.loginUsername ? old.loginPassword || '' : '';
++  const loginRewardEnabled = loginRewardSite && b.clearLoginPassword !== true && (b.loginRewardEnabled ?? Boolean(sameLoginIdentity && old.loginRewardEnabled));
++  if (loginRewardEnabled && (!loginUsername || !loginPassword || !/^\d{1,20}$/.test(String(b.userId || '')))) return res.status(400).json({ error: '启用每日登录领奖需要当前账号的用户名、密码和数字用户 ID；修改身份后请重新填写密码' });
    const tags = b.tags === undefined ? old?.tags || [] : Array.isArray(b.tags) ? b.tags : String(b.tags || '').split(/[,，]/);
    const account = {
 -    ...old, id: old?.id || crypto.randomUUID(), name: b.name.trim(), baseUrl: b.baseUrl.trim().replace(/\/$/, ''), inviteUrl: b.inviteUrl?.trim() || '', modelBaseUrl: b.modelBaseUrl?.trim().replace(/\/$/, '') || '', panelType: b.panelType || 'auto', currency: b.currency || 'auto', userId: b.userId?.trim() || '', modelName: b.modelName !== undefined ? b.modelName.trim() : old?.modelName || '', tags: [...new Set(tags.map(x => String(x).trim()).filter(Boolean))].slice(0, 10), balancePath: b.balancePath?.trim() || '', balanceField: b.balanceField || 'balance', balanceDivisor: b.balanceDivisor || '1', checkinPath: b.checkinPath?.trim() || '', checkinMethod: b.checkinMethod || 'POST', authType: b.authType || 'bearer', headerName: b.headerName || '', refreshPath: b.refreshPath?.trim() || '', refreshMode: b.refreshMode === 'browser' ? 'browser' : 'http', enabled: b.enabled !== false,
 -    credential: b.credential ? encrypt(b.credential.replace(/^Bearer\s+/i, '')) : old?.credential || '',
 +    ...old, id: old?.id || crypto.randomUUID(), name: b.name.trim(), baseUrl: b.baseUrl.trim().replace(/\/$/, ''), inviteUrl: b.inviteUrl?.trim() || '', modelBaseUrl: b.modelBaseUrl?.trim().replace(/\/$/, '') || '', panelType, currency: b.currency || 'auto', userId: b.userId?.trim() || '', modelName: b.modelName !== undefined ? b.modelName.trim() : old?.modelName || '', tags: [...new Set(tags.map(x => String(x).trim()).filter(Boolean))].slice(0, 10), balancePath: b.balancePath?.trim() || '', balanceField: b.balanceField || 'balance', balanceDivisor: b.balanceDivisor || '1', checkinPath: b.checkinPath?.trim() || '', checkinMethod: b.checkinMethod || 'POST', authType, authTypeVerified: true, headerName: b.headerName || '', refreshPath: b.refreshPath?.trim() || '', refreshMode: b.refreshMode === 'browser' ? 'browser' : 'http', enabled: b.enabled !== false,
 +    credential: credential ? encrypt(credential) : old?.credential || '',
-+    browserCookie, browserUserAgent,
++    browserCookie, browserUserAgent, loginUsername, loginPassword, loginRewardEnabled,
      refreshCookie: b.refreshCookie ? encrypt(b.refreshCookie.replace(/^Cookie:\s*/i, '')) : old?.refreshCookie || '',
      pricingCookie: b.pricingCookie ? encrypt(b.pricingCookie.replace(/^Cookie:\s*/i, '')) : old?.pricingCookie || '',
      apiKey: b.apiKey ? encrypt(b.apiKey.replace(/^Bearer\s+/i, '')) : old?.apiKey || '', updatedAt: new Date().toISOString()
-@@ -177,33 +201,8 @@
+   };
+   if (old?.modelName !== account.modelName) account.modelPrice = null;
++  if (b.loginRewardEnabled === true && loginRewardReady(account)) {
++    const tag = '自动签到';
++    db.tags = [...new Set([...(db.tags || []), tag])];
++    db.pollTags = [...new Set([...(db.pollTags || []), tag])];
++    account.tags = [...new Set([...account.tags.filter(value => value !== tag).slice(0, 9), tag])];
++  }
+   if (old) db.accounts[db.accounts.indexOf(old)] = account; else db.accounts.push(account);
+   writeStore(db); res.json({ ok: true, id: account.id });
+ });
+@@ -177,33 +219,8 @@
      res.json(await openBrowserLogin(url.href));
    } catch (e) { res.status(503).json({ error: e.message }); }
  });
@@ -4875,10 +5371,10 @@
 --- /dev/null
 +++ b/src/version.js
 @@ -0,0 +1 @@
-+export const APP_VERSION = '1.0.3-cf.1';
++export const APP_VERSION = '1.1.0-cf.1';
 --- /dev/null
 +++ b/test/accountAuth.test.js
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,169 @@
 +import test, { after } from 'node:test';
 +import assert from 'node:assert/strict';
 +import fs from 'node:fs';
@@ -4902,6 +5398,54 @@
 +  return { status: response.status, body: await response.json() };
 +}
 +const fields = { name: '测试账号', baseUrl: 'https://example.com', panelType: 'newapi', userId: '42' };
++
++test('password login reward configuration is encrypted, masked, isolated, and explicitly enabled', async () => {
++  const config = { ...fields, baseUrl: 'https://ps.air-outer.com', loginUsername: 'fixture-first-user', loginPassword: 'fixture first password ', loginRewardEnabled: true, credential: 'session=old-first' };
++  const first = await save(config);
++  assert.equal(first.status, 200, JSON.stringify(first.body));
++  const second = await save({ ...config, userId: '43', loginUsername: 'fixture-second-user', loginPassword: 'fixture-second-password', credential: 'session=old-second' });
++  assert.equal(second.status, 200);
++  const original = readStore().accounts.find(a => a.id === first.body.id);
++  assert.equal(decrypt(original.loginPassword), config.loginPassword);
++  assert.notEqual(original.loginPassword, config.loginPassword);
++  assert.ok(original.tags.includes('自动签到'));
++  assert.ok(readStore().pollTags.includes('自动签到'));
++  const dashboard = await (await fetch(`${base}/api/dashboard`, { headers: { cookie } })).json();
++  const view = dashboard.accounts.find(a => a.id === first.body.id);
++  assert.equal(view.checkinMode, 'login');
++  assert.equal(view.loginRewardConfigured, true);
++  assert.equal(view.hasLoginPassword, true);
++  assert.equal('loginPassword' in view, false);
++  assert.ok(!JSON.stringify(dashboard).includes(config.loginPassword));
++  await save({ ...config, id: first.body.id, loginPassword: '', name: '仅改名称' });
++  assert.equal(readStore().accounts.find(a => a.id === first.body.id).loginPassword, original.loginPassword);
++  const changed = await save({ ...config, id: first.body.id, loginUsername: 'other-user', loginPassword: '' });
++  assert.equal(changed.status, 400);
++  assert.equal(readStore().accounts.find(a => a.id === first.body.id).loginPassword, original.loginPassword);
++  const cleared = await save({ ...config, id: first.body.id, loginPassword: '', clearLoginPassword: true });
++  assert.equal(cleared.status, 200);
++  const updated = readStore().accounts.find(a => a.id === first.body.id);
++  assert.equal(updated.loginPassword, '');
++  assert.equal(updated.loginRewardEnabled, false);
++  assert.equal(decrypt(readStore().accounts.find(a => a.id === second.body.id).loginPassword), 'fixture-second-password');
++});
++
++test('login reward settings cannot retain passwords when site or account identity changes', async () => {
++  const config = { ...fields, baseUrl: 'https://ps.air-outer.com', loginUsername: 'fixture-user', loginPassword: 'fixture-password', loginRewardEnabled: true };
++  for (const baseUrl of ['http://ps.air-outer.com', 'https://ps.air-outer.com.evil.example', 'https://example.com', 'https://ps.air-outer.com/path']) {
++    const response = await save({ ...config, baseUrl });
++    assert.equal(response.status, 400, baseUrl);
++  }
++  const created = await save(config);
++  const changedUser = await save({ ...config, id: created.body.id, userId: '43', loginPassword: '' });
++  assert.equal(changedUser.status, 400);
++  const changedSite = await save({ ...fields, id: created.body.id, loginRewardEnabled: false });
++  assert.equal(changedSite.status, 200);
++  const account = readStore().accounts.find(a => a.id === created.body.id);
++  assert.equal(account.loginPassword, '');
++  assert.equal(account.loginUsername, '');
++  assert.equal(account.loginRewardEnabled, false);
++});
 +
 +test('new panel accounts default to cookie and normalize a copied Cookie header', async () => {
 +  const response = await save({ ...fields, credential: ' Cookie: session=fixture-cookie ' });
@@ -5360,7 +5904,28 @@
    return { status: response.status, body: await response.json().catch(() => ({})) };
  };
  
-@@ -97,7 +111,7 @@
+@@ -40,6 +54,20 @@
+ const credential = 'session=MTc0NjcxNTIyNnx6ExampleCookieValueDoNotLog';
+ const authHeaders = { 'content-type': 'application/json', authorization: `Bearer ${token}` };
+ const goodPayload = { name: '糖糕站', baseUrl: 'https://example.com', panelType: 'newapi', userId: '42', credential };
++
++test('AgentRouter import verifies only identity and balance, never probes a check-in endpoint or auto-enables login', async () => {
++  remoteRequests.length = 0;
++  const response = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...goodPayload, baseUrl: 'https://ps.air-outer.com', loginUsername: 'not-imported', loginPassword: 'not-imported', loginRewardEnabled: true }) });
++  assert.equal(response.status, 200, JSON.stringify(response.body));
++  assert.equal(response.body.verification.checkinMode, 'login');
++  assert.equal(response.body.verification.checkinSupported, false);
++  assert.equal(response.body.autoTagged, false);
++  assert.ok(remoteRequests.every(r => r.method === 'GET' && ['/api/status', '/api/user/self'].includes(r.path)));
++  const account = readStore().accounts.find(a => a.id === response.body.account.id);
++  assert.equal(account.loginPassword, undefined);
++  assert.equal(account.loginRewardEnabled, undefined);
++  assert.ok(!account.tags.includes('自动签到'));
++});
+ 
+ test('import rejects missing and invalid tokens', async () => {
+   const missing = await callApi('/api/import/account', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(goodPayload) });
+@@ -97,7 +125,7 @@
    assert.notEqual(account.id, 'forged-id');
  });
  
@@ -5369,7 +5934,7 @@
    const before = readStore().accounts.length;
    const response = await callApi('/api/import/account', {
      method: 'POST',
-@@ -161,7 +175,7 @@
+@@ -161,7 +189,7 @@
  });
  
  test('check endpoint reports existing sites without exposing credentials', async () => {
@@ -5378,7 +5943,7 @@
    assert.equal(response.status, 200);
    assert.equal(response.body.exists, true);
    assert.ok(!JSON.stringify(response.body).includes(credential));
-@@ -192,7 +206,7 @@
+@@ -192,7 +220,7 @@
    const manual = readStore().accounts.find(x => x.id === 'manual-1');
    assert.equal(manual.source, undefined, '手动账号不带 browser-import 来源标记');
    assert.equal(manual.credential, 'encrypted-manual');
@@ -5387,7 +5952,7 @@
    assert.equal(response.status, 200);
    assert.equal(response.body.name, '糖糕站改名');
  });
-@@ -247,3 +261,245 @@
+@@ -247,3 +275,245 @@
    assert.equal(legacy.adapterId, 'new-api');
    assert.equal(legacy.source, 'browser-import');
  });
@@ -5673,7 +6238,7 @@
  });
  
  test('marks non-panel sites as unsupported', () => {
-@@ -139,3 +140,41 @@
+@@ -139,3 +140,62 @@
    assert.equal(site.status, 'unsupported');
    assert.match(describeSite(site), /非支持站点/);
  });
@@ -5715,9 +6280,30 @@
 +  assert.equal(site.loggedIn, true);
 +  assert.equal(site.checkinSupported, null);
 +});
++
++test('Agent Router reports daily login rewards without accepting stale endpoint hints', () => {
++  for (const self of [selfOk, { status: 401, data: { message: 'Unauthorized' } }]) {
++    const site = detectSite({ origin: 'https://ps.air-outer.com', title: 'Agent Router', status: { ...statusOk, data: { ...statusOk.data, checkin_enabled: true } }, self, userId: '42', candidates: ['42'], checkin: { status: 200, data: { success: true } } });
++    assert.equal(site.checkinMode, 'login');
++    assert.equal(site.checkinSupported, false);
++    if (site.loggedIn) {
++      assert.equal(site.importable, true);
++      assert.match(describeSite(site), /每日登录奖励.*需在积分台配置账号密码/);
++      assert.doesNotMatch(describeSite(site), /可签到/);
++    }
++  }
++});
++
++test('login reward classification never spreads to lookalike origins', () => {
++  for (const origin of ['https://ps.air-outer.com.example', 'http://ps.air-outer.com', 'https://ps.air-outer.com:444', 'https://other.example']) {
++    const site = detectSite({ origin, title: 'Agent Router', status: statusOk, self: selfOk, checkin: { status: 200, data: { success: true } } });
++    assert.equal(site.checkinMode, 'endpoint');
++    assert.equal(site.checkinSupported, true);
++  }
++});
 --- /dev/null
 +++ b/test/extensionScan.test.js
-@@ -0,0 +1,723 @@
+@@ -0,0 +1,768 @@
 +import test from 'node:test';
 +import assert from 'node:assert/strict';
 +import fs from 'node:fs';
@@ -5743,6 +6329,29 @@
 +}
 +function response(data, status = 200) { return { status, text: async () => JSON.stringify(data) }; }
 +const settle = () => new Promise(resolve => setImmediate(resolve));
++
++test('Agent Router scan only reads status and self and never probes a click check-in endpoint', async () => {
++  const calls = [];
++  const probe = makeProbe(async (path, options) => {
++    calls.push({ path, method: options.method });
++    if (path === '/api/status') return response(fixture.status.data);
++    if (path === '/api/user/self') return response(fixture.self.data);
++    throw new Error(`Unexpected endpoint: ${path}`);
++  }, {}, 'https://ps.air-outer.com');
++  const result = await probe('https://hub.example');
++  assert.deepEqual(calls, [{ path: '/api/status', method: 'GET' }, { path: '/api/user/self', method: 'GET' }]);
++  assert.equal(result.checkin, null);
++  assert.equal(detectSite(result).checkinMode, 'login');
++  assert.equal(detectSite(result).checkinSupported, false);
++});
++
++test('an unrecognized Agent Router response does not trigger generic check-in discovery', async () => {
++  const calls = [];
++  const probe = makeProbe(async path => { calls.push(path); return response({}); }, {}, 'https://ps.air-outer.com');
++  const result = await probe('https://hub.example');
++  assert.deepEqual(calls, ['/api/status', '/api/user/self']);
++  assert.equal(result.discovery, null);
++});
 +
 +async function makePopup({ inject, query, fetch, cookies, confirm, timerCap = 35 } = {}) {
 +  const nodes = new Map();
@@ -5815,6 +6424,28 @@
 +  assert.equal(popup.getResults()[0].importable, true);
 +  assert.match(popup.node('#scanStatus').textContent, /扫描完成.*1 个已登录可用/);
 +  assert.equal(popup.node('#scanCurrent').disabled, false);
++});
++
++test('Agent Router import preserves login reward mode and directs password setup to the hub', async () => {
++  let payload;
++  const origin = 'https://ps.air-outer.com';
++  const popup = await makePopup({
++    query(_filter, callback) { callback([{ id: 7, url: `${origin}/console` }]); },
++    inject(_request, callback) { callback([{ result: { ...fixture, origin } }]); },
++    cookies: [{ name: 'session', value: 'fixture-agent-router-session' }],
++    fetch: async (url, options) => {
++      if (url.includes('/api/import/check?')) return { status: 200, json: async () => ({ exists: false }) };
++      payload = JSON.parse(options.body);
++      return { status: 200, json: async () => ({ result: 'created', verification: { balance: '$2.00', checkinSupported: false } }) };
++    }
++  });
++  await popup.runScan('current');
++  assert.equal(popup.getResults()[0].checkinMode, 'login');
++  assert.match(popup.node('#results').innerHTML, /每日登录奖励/);
++  await popup.importSelected();
++  assert.equal(payload.checkinSupported, false);
++  assert.equal('loginPassword' in payload, false);
++  assert.match(popup.node('#importStatus').textContent, /积分台编辑该账号.*用户名和密码/);
 +});
 +
 +test('extension reports a missing browser injection callback instead of scanning forever', { timeout: 1000 }, async () => {
@@ -6447,6 +7078,225 @@
 +<html><script>var arg1='0123456789ABCDEF0123456789ABCDEF01234567';(function(a,c){var G=a0j,d=a();while(!![]){try{var e=-parseInt(G(0x117))/0x1*(parseInt(G(0x111))/0x2)+-parseInt(G(0xfb))/0x3*(parseInt(G(0x10e))/0x4)+-parseInt(G(0x101))/0x5*(-parseInt(G(0xfd))/0x6)+-parseInt(G(0x102))/0x7*(parseInt(G(0x122))/0x8)+parseInt(G(0x112))/0x9+parseInt(G(0x11d))/0xa*(parseInt(G(0x11c))/0xb)+parseInt(G(0x114))/0xc;if(e===c)break;else d['push'](d['shift']());}catch(f){d['push'](d['shift']());}}}(a0i,0x760bf),!(function(){var L=a0j,j=(function(){var B=!![];return function(C,D){var E=B?function(){var H=a0j;if(D){var F=D[H(0x10d)](C,arguments);return D=null,F;}}:function(){};return B=![],E;};}()),k=j(this,function(){var I=a0j;return k[I(0xff)]()[I(0x123)](I(0x10f))[I(0xff)]()[I(0x107)](k)[I(0x123)](I(0x10f));});k();var l=(function(){var B=!![];return function(C,D){var E=B?function(){var J=a0j;if(D){var F=D[J(0x10d)](C,arguments);return D=null,F;}}:function(){};return B=![],E;};}());(function(){l(this,function(){var K=a0j,B=new RegExp(K(0x118)),C=new RegExp(K(0x106),'i'),D=b(K(0x100));!B[K(0x104)](D+K(0x105))||!C[K(0x104)](D+K(0x11b))?D('0'):b();})();}());for(var m=[0xf,0x23,0x1d,0x18,0x21,0x10,0x1,0x26,0xa,0x9,0x13,0x1f,0x28,0x1b,0x16,0x17,0x19,0xd,0x6,0xb,0x27,0x12,0x14,0x8,0xe,0x15,0x20,0x1a,0x2,0x1e,0x7,0x4,0x11,0x5,0x3,0x1c,0x22,0x25,0xc,0x24],p=L(0x115),q=[],u='',v='',w=L(0x116),x=0x0;x<arg1[w];x++)for(var y=arg1[x],z=0x0;z<m[w];z++)m[z]==x+0x1&&(q[z]=y);for(u=q[L(0xfc)](''),x=0x0;x<u[w]&&x<p[w];x+=0x2){var A=(parseInt(u[L(0x11a)](x,x+0x2),0x10)^parseInt(p[L(0x11a)](x,x+0x2),0x10))[L(0xff)](0x10);0x1==A[w]&&(A='0'+A),v+=A;}document[L(0x121)]='acw_sc__v2='+v+L(0x120)+new Date(Date[L(0x119)]()+0x36ee80)[L(0x10c)]()+L(0x109),document[L(0xfe)][L(0x103)]();}()));function a0i(){var N=['mJKZmgTStNvVyq','C3rYAw5N','y2fSBa','o2v4CgLYzxm9','y29VA2LL','mteZmZy3mNLbu2PszW','C2vHCMnO','D2HPBguGkhrYDwuPihT9','mJq1ndi0rKHuthnj','AM9PBG','nNH1rKHOuq','Bg9JyxrPB24','Dg9tDhjPBMC','Aw5PDa','mJi2odi1nwnMre1IyG','n0HxChPJva','CMvSB2fK','DgvZDa','y2HHAw4','xcTCkYaQkd86w2eTEKeTwL8KxvSWltLHlxPblvPFjf0Qkq','y29UC3rYDwn0B3i','y291BNrLCG','o21HEc1Hz2u9mZyWmdTWyxrOps87','zgvIDq','ywn0Aw9U','Dg9htvrtDhjPBMC','yxbWBhK','mJbiru1MChi','kcGOlISPkYKRksSK','z2DLCG','nKHJq01Aqq','nJe5nZu5ogH1twPUDa','C3rHDgvpyMPLy3q','mZu5mdu5mNbcB2Pxyq','mZaWmde3nJaWmdG1nJaWnJa2mtuWmtuZmZaWmZy5mdaYnZGWmdm3nq','BgvUz3rO','mtqWnti2shvUBNDv','zNvUy3rPB24GkLWOicPCkq','BM93','C2XPy2u','Aw5WDxq','ntm5BwrLuMXi'];a0i=function(){return N;};return a0i();}function a0j(a,b){var c=a0i();return a0j=function(d,e){d=d-0xfb;var f=c[d];if(a0j['tGHEKR']===undefined){var g=function(l){var m='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/=';var n='',o='',p=n+g;for(var q=0x0,r,s,t=0x0;s=l['charAt'](t++);~s&&(r=q%0x4?r*0x40+s:s,q++%0x4)?n+=p['charCodeAt'](t+0xa)-0xa!==0x0?String['fromCharCode'](0xff&r>>(-0x2*q&0x6)):q:0x0){s=m['indexOf'](s);}for(var u=0x0,v=n['length'];u<v;u++){o+='%'+('00'+n['charCodeAt'](u)['toString'](0x10))['slice'](-0x2);}return decodeURIComponent(o);};a0j['CrMtTV']=g,a=arguments,a0j['tGHEKR']=!![];}var h=c[0x0],i=d+h,j=a[i];if(!j){var k=function(l){this['jyamLv']=l,this['WxwaRR']=[0x1,0x0,0x0],this['GuwnVk']=function(){return'newState';},this['CxWuMi']='\x5cw+\x20*\x5c(\x5c)\x20*{\x5cw+\x20*',this['FxAgTK']='[\x27|\x22].+[\x27|\x22];?\x20*}';};k['prototype']['dQvDam']=function(){var l=new RegExp(this['CxWuMi']+this['FxAgTK']),m=l['test'](this['GuwnVk']['toString']())?--this['WxwaRR'][0x1]:--this['WxwaRR'][0x0];return this['fQYikn'](m);},k['prototype']['fQYikn']=function(l){if(!Boolean(~l))return l;return this['Hbwxmd'](this['jyamLv']);},k['prototype']['Hbwxmd']=function(l){for(var m=0x0,n=this['WxwaRR']['length'];m<n;m++){this['WxwaRR']['push'](Math['round'](Math['random']())),n=this['WxwaRR']['length'];}return l(this['WxwaRR'][0x0]);},new k(a0j)['dQvDam'](),f=a0j['CrMtTV'](f),a[i]=f;}else f=j;return f;},a0j(a,b);}function b(a){function c(d){var M=a0j;if(typeof d===M(0x11e))return function(e){}[M(0x107)](M(0x124))[M(0x10d)](M(0x108));else(''+d/d)[M(0x116)]!==0x1||d%0x14===0x0?function(){return!![];}[M(0x107)](M(0x10a)+M(0x110))[M(0x11f)](M(0x10b)):function(){return![];}[M(0x107)](M(0x10a)+M(0x110))[M(0x10d)](M(0x113));c(++d);}try{if(a)return c;else c(0x0);}catch(d){}}</script></html>
 \ No newline at end of file
 --- /dev/null
++++ b/test/loginReward.test.js
+@@ -0,0 +1,216 @@
++import test, { after } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import dns from 'node:dns/promises';
++
++process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sph-login-reward-'));
++process.env.APP_SECRET = 'fixture-login-reward-encryption-only';
++const { encrypt, decrypt, mutateStore, readStore } = await import('../src/store.js');
++const { isLoginRewardSite, loginRewardReady, newApiCheckinPath } = await import('../src/newApiProtocol.js');
++const { performLoginReward } = await import('../src/loginReward.js');
++const { runAccount, runAll } = await import('../src/runner.js');
++const { createAdapterContext } = await import('../adapters/context.js');
++const adapter = (await import('../adapters/new-api.js')).default;
++const originalFetch = globalThis.fetch;
++const originalLookup = dns.lookup;
++dns.lookup = async () => [{ address: '93.184.216.34', family: 4 }];
++after(() => { globalThis.fetch = originalFetch; dns.lookup = originalLookup; });
++
++const makeAccount = (changes = {}) => ({
++  id: 'login-reward-42', name: '登录奖励夹具', baseUrl: 'https://ps.air-outer.com', panelType: 'newapi', adapterId: 'new-api',
++  userId: '42', credential: encrypt('old-bearer-secret'), authType: 'bearer', authTypeVerified: true,
++  browserCookie: encrypt('session=old-browser-session'), refreshCookie: encrypt('old-refresh-cookie'),
++  loginRewardEnabled: true, loginUsername: 'fixture-user-42', loginPassword: encrypt('fixture-password-42'),
++  tags: ['每日签到'], enabled: true, ...changes
++});
++
++function setup(respond) {
++  const requests = [];
++  globalThis.fetch = async (input, init = {}) => {
++    const request = { url: new URL(input), method: init.method || 'GET', headers: new Headers(init.headers), redirect: init.redirect, body: init.body ? JSON.parse(init.body) : null };
++    requests.push(request);
++    if (respond) { const response = await respond(request, requests.length); if (response) return response; }
++    if (request.url.pathname === '/api/status') return Response.json({ success: true, data: { turnstile_check: false, quota_per_unit: 500000 } });
++    if (request.url.pathname === '/api/user/login') return Response.json({ success: true, data: { id: 42, checked_in: true } }, { headers: { 'set-cookie': 'session=fresh-session-42; HttpOnly; Secure; Path=/' } });
++    if (request.url.pathname === '/api/user/self') return Response.json({ success: true, data: { id: 42, quota: 2500000 } });
++    throw new Error(`Unexpected fixture path ${request.url.pathname}`);
++  };
++  return requests;
++}
++
++test('login reward scope is restricted to the exact HTTPS root and configured encrypted password', () => {
++  for (const url of ['https://ps.air-outer.com', 'https://ps.air-outer.com/']) assert.equal(isLoginRewardSite(url), true);
++  for (const url of ['http://ps.air-outer.com', 'https://ps.air-outer.com:444', 'https://ps.air-outer.com.evil.example', 'https://sub.ps.air-outer.com', 'https://user@ps.air-outer.com', 'https://ps.air-outer.com/login', 'https://ps.air-outer.com/?x=1', 'https://ps.air-outer.com/#x']) assert.equal(isLoginRewardSite(url), false, url);
++  assert.equal(loginRewardReady(makeAccount()), true);
++  for (const changes of [{ panelType: 'generic' }, { loginRewardEnabled: false }, { loginUsername: '' }, { loginPassword: 'plaintext' }, { baseUrl: 'https://anyrouter.top' }]) assert.equal(loginRewardReady(makeAccount(changes)), false);
++  assert.throws(() => newApiCheckinPath('https://ps.air-outer.com'), /重新登录/);
++  assert.equal(newApiCheckinPath('https://anyrouter.top'), '/api/user/sign_in');
++  assert.equal(newApiCheckinPath('https://example.com'), '/api/user/checkin');
++});
++
++test('daily reward uses one anonymous login POST then validates the new session identity', async () => {
++  const account = makeAccount();
++  const requests = setup();
++  const result = await adapter.run(createAdapterContext(account), account, 'checkin');
++  assert.deepEqual(requests.map(r => [r.method, r.url.pathname]), [['GET', '/api/status'], ['POST', '/api/user/login'], ['GET', '/api/user/self']]);
++  assert.ok(requests.every(r => r.redirect === 'manual' && r.url.origin === 'https://ps.air-outer.com'));
++  assert.deepEqual(requests[1].body, { username: 'fixture-user-42', password: 'fixture-password-42' });
++  assert.ok(requests.slice(0, 2).every(r => !r.headers.has('cookie') && !r.headers.has('authorization') && !r.headers.has('new-api-user')));
++  assert.equal(requests[2].headers.get('cookie'), 'session=fresh-session-42');
++  assert.equal(requests[2].headers.get('new-api-user'), '42');
++  assert.equal(result.checkin.status, 'ok');
++  assert.equal(result.balance, '$5.00');
++  assert.equal(account.authType, 'cookie');
++  assert.equal(decrypt(account.credential), 'session=fresh-session-42');
++  assert.equal(account.browserCookie, '');
++  assert.equal(account.refreshCookie, '');
++  assert.ok(!JSON.stringify(result).includes('session'));
++});
++
++test('missing configuration and dry-run cannot submit login or check-in requests', async () => {
++  const requests = setup();
++  for (const changes of [{ loginRewardEnabled: false }, { loginPassword: '' }, { loginUsername: '' }]) await assert.rejects(() => performLoginReward(makeAccount(changes)), /尚未配置/);
++  const account = makeAccount();
++  await assert.rejects(() => adapter.run(createAdapterContext(account, { dryRun: true }), account, 'checkin'), /dry-run/);
++  await assert.rejects(() => adapter.checkin(createAdapterContext(account)), /重新登录/);
++  const support = await adapter.getCheckinStatus(createAdapterContext(account));
++  assert.equal(support.supported, false);
++  assert.equal(support.mode, 'login-reward');
++  assert.equal(requests.length, 0);
++});
++
++test('captcha requirements stop before login without attempting a bypass', async () => {
++  const requests = setup(request => request.url.pathname === '/api/status' ? Response.json({ success: true, data: { turnstile_check: true } }) : null);
++  await assert.rejects(() => performLoginReward(makeAccount()), /人机验证/);
++  assert.equal(requests.length, 1);
++  assert.equal(requests[0].method, 'GET');
++});
++
++test('login and self identity mismatches preserve existing credentials', async () => {
++  for (const mismatchAt of ['/api/user/login', '/api/user/self']) {
++    const account = makeAccount();
++    const previous = structuredClone(account);
++    const requests = setup(request => request.url.pathname === mismatchAt ? Response.json({ success: true, data: { id: 999, quota: 2500000, checked_in: true } }, { headers: { 'set-cookie': 'session=other-user' } }) : null);
++    await assert.rejects(() => performLoginReward(account), /用户 ID/);
++    assert.deepEqual(account, previous);
++    assert.equal(requests.filter(r => r.method === 'POST').length, 1);
++    assert.ok(requests.length <= 3);
++  }
++});
++
++test('missing session or quota fails without replacing authentication', async () => {
++  for (const missing of ['session', 'quota']) {
++    const account = makeAccount();
++    const before = structuredClone(account);
++    setup(request => missing === 'session' && request.url.pathname === '/api/user/login'
++      ? Response.json({ success: true, data: { id: 42, checked_in: true } })
++      : missing === 'quota' && request.url.pathname === '/api/user/self' ? Response.json({ success: true, data: { id: 42 } }) : null);
++    await assert.rejects(() => performLoginReward(account), /会话 Cookie|余额验证失败/);
++    assert.deepEqual(account, before);
++  }
++});
++
++test('only explicit data.checked_in true confirms the reward while verified cookies can rotate', async () => {
++  for (const flag of [false, undefined, 1, 'true']) {
++    const account = makeAccount();
++    setup(request => request.url.pathname === '/api/user/login' ? Response.json({ success: true, checked_in: true, data: { id: 42, checked_in: flag } }, { headers: { 'set-cookie': 'session=verified-but-unconfirmed; Path=/' } }) : null);
++    await assert.rejects(() => performLoginReward(account), /登录成功但奖励未确认/);
++    assert.equal(account.authType, 'cookie');
++    assert.equal(decrypt(account.credential), 'session=verified-but-unconfirmed');
++  }
++});
++
++test('redirects, HTML, JSON failures and network errors never retry login or echo secrets', async () => {
++  const secret = 'fixture-password-42 old-bearer-secret session=echoed-secret response-token';
++  for (const makeResponse of [
++    () => new Response(secret, { status: 302, headers: { location: 'https://evil.example' } }),
++    () => new Response(`<html>${secret}</html>`, { headers: { 'content-type': 'text/html' } }),
++    () => Response.json({ success: false, message: secret, token: 'response-token' }),
++    () => Response.json({ success: false, message: secret }, { status: 401 }),
++    () => { throw new Error(secret); }
++  ]) {
++    const account = makeAccount();
++    const before = structuredClone(account);
++    const requests = setup(request => request.url.pathname === '/api/user/login' ? makeResponse() : null);
++    await assert.rejects(() => performLoginReward(account), error => {
++      for (const value of secret.split(' ')) assert.ok(!error.message.includes(value));
++      return true;
++    });
++    assert.equal(requests.filter(r => r.method === 'POST').length, 1);
++    assert.ok(requests.every(r => r.redirect === 'manual'));
++    assert.deepEqual(account, before);
++  }
++});
++
++test('runner persists fresh cookie auth and clears stale success when reward is unconfirmed', async () => {
++  const account = makeAccount({ lastCheckinStatus: 'ok', lastCheckinMessage: 'old success' });
++  mutateStore(db => { db.accounts = [account]; db.runs = []; });
++  setup(request => request.url.pathname === '/api/user/login' ? Response.json({ success: true, data: { id: 42, checked_in: false } }, { headers: { 'set-cookie': 'session=runner-unconfirmed' } }) : null);
++  const result = await runAccount(account.id, 'checkin');
++  assert.equal(result.lastCheckinStatus, 'error');
++  assert.match(result.lastCheckinMessage, /奖励未确认/);
++  assert.equal(result.authType, 'cookie');
++  assert.equal(decrypt(result.credential), 'session=runner-unconfirmed');
++  assert.equal(readStore().runs[0].status, 'error');
++  assert.ok(!JSON.stringify(readStore()).includes('fixture-password-42'));
++});
++
++test('ordinary balance polling never logs in or changes reward success state', async () => {
++  const account = makeAccount({ lastCheckinStatus: 'error', lastCheckinMessage: '奖励未确认' });
++  mutateStore(db => { db.accounts = [account]; db.runs = []; });
++  const requests = setup();
++  const result = await runAccount(account.id, 'poll');
++  assert.equal(result.lastStatus, 'ok');
++  assert.equal(result.lastCheckinStatus, 'error');
++  assert.ok(requests.every(r => r.method === 'GET' && r.url.pathname !== '/api/user/login'));
++  assert.equal(readStore().runs[0].action, 'poll');
++});
++
++test('two accounts use their own login identities and persist separate sessions', async () => {
++  const first = makeAccount();
++  const second = makeAccount({ id: 'login-reward-43', userId: '43', loginUsername: 'fixture-user-43', loginPassword: encrypt('fixture-password-43') });
++  mutateStore(db => { db.accounts = [first, second]; db.tags = ['每日签到']; db.pollTags = ['每日签到']; db.runs = []; });
++  const requests = setup(request => {
++    if (request.url.pathname === '/api/user/login') {
++      const id = request.body.username === 'fixture-user-42' ? 42 : 43;
++      assert.equal(request.body.password, `fixture-password-${id}`);
++      return Response.json({ success: true, data: { id, checked_in: true } }, { headers: { 'set-cookie': `session=user-${id}` } });
++    }
++    if (request.url.pathname === '/api/user/self') {
++      const id = Number(request.headers.get('cookie').split('-').at(-1));
++      assert.equal(request.headers.get('new-api-user'), String(id));
++      return Response.json({ success: true, data: { id, quota: id * 500000 } });
++    }
++  });
++  await runAll('checkin');
++  const saved = readStore().accounts;
++  assert.equal(saved[0].balance, '$42.00');
++  assert.equal(saved[1].balance, '$43.00');
++  assert.equal(decrypt(saved[0].credential), 'session=user-42');
++  assert.equal(decrypt(saved[1].credential), 'session=user-43');
++  assert.ok(saved.every(a => a.lastCheckinStatus === 'ok'));
++  assert.equal(requests.filter(r => r.method === 'POST').length, 2);
++});
++
++test('runAll skips unconfigured login reward accounts without any remote requests', async () => {
++  mutateStore(db => { db.accounts = [makeAccount({ loginRewardEnabled: false })]; db.pollTags = ['每日签到']; });
++  const requests = setup();
++  assert.deepEqual(await runAll('checkin'), []);
++  assert.equal(requests.length, 0);
++});
++
++test('concurrent identity, credential or login-setting edits prevent stale session replacement', async () => {
++  for (const change of [{ userId: '99' }, { credential: encrypt('edited-credential') }, { loginUsername: 'edited-user' }, { loginPassword: encrypt('edited-password') }, { loginRewardEnabled: false }, { authType: 'cookie' }, { baseUrl: 'https://other.example' }, { adapterId: 'one-api' }]) {
++    const account = makeAccount();
++    mutateStore(db => { db.accounts = [account]; });
++    setup(request => {
++      if (request.url.pathname === '/api/user/self') mutateStore(db => { Object.assign(db.accounts[0], change); });
++    });
++    await runAccount(account.id, 'checkin');
++    const saved = readStore().accounts[0];
++    for (const [field, value] of Object.entries(change)) assert.equal(saved[field], value, field);
++    assert.equal(saved.credential, change.credential || account.credential);
++  }
++});
+--- /dev/null
 +++ b/test/newApiProtocol.test.js
 @@ -0,0 +1,39 @@
 +import test from 'node:test';
@@ -6490,17 +7340,22 @@
 +});
 --- a/test/ui.test.js
 +++ b/test/ui.test.js
-@@ -1,6 +1,25 @@
+@@ -1,6 +1,81 @@
  import test from 'node:test';
  import assert from 'node:assert/strict';
  import fs from 'node:fs';
 +import vm from 'node:vm';
 +
-+test('account form uses the visible panel authentication and preserves blank credentials', () => {
-+  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
++function accountFormConverter(source) {
++  const urlHelper = source.slice(source.indexOf('function isLoginRewardUrl('), source.indexOf('\nfunction toggleFields('));
 +  const start = source.indexOf('function accountFormValues(');
 +  const end = source.indexOf("\n$('#accountForm').onsubmit", start);
-+  const convert = vm.runInNewContext(`${source.slice(start, end)}\naccountFormValues;`);
++  return vm.runInNewContext(`${urlHelper}\n${source.slice(start, end)}\naccountFormValues;`, { URL });
++}
++
++test('account form uses the visible panel authentication and preserves blank credentials', () => {
++  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
++  const convert = accountFormConverter(source);
 +  const cookie = convert({ panelType: 'auto', authType: 'bearer', newapiAuthType: 'cookie', credential: '', genericCredential: 'hidden-token' });
 +  assert.equal(cookie.authType, 'cookie');
 +  assert.equal(cookie.credential, '');
@@ -6512,6 +7367,57 @@
 +  const generic = convert({ panelType: 'generic', authType: 'header', newapiAuthType: 'cookie', credential: 'hidden-cookie', genericCredential: 'custom-token' });
 +  assert.equal(generic.authType, 'header');
 +  assert.equal(generic.credential, 'custom-token');
++});
++
++test('login reward form scopes password transmission and converts checkbox values', () => {
++  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
++  const convert = accountFormConverter(source);
++  const fields = { panelType: 'newapi', baseUrl: 'https://ps.air-outer.com/', loginUsername: 'second-user', loginPassword: '', loginRewardEnabled: 'on' };
++  const enabled = convert(fields);
++  assert.equal(enabled.loginRewardEnabled, true);
++  assert.equal(enabled.clearLoginPassword, false);
++  assert.equal(enabled.loginPassword, '', 'blank password remains blank for server-side preservation');
++  assert.equal(convert({ ...fields, loginRewardEnabled: undefined }).loginRewardEnabled, false);
++  const cleared = convert({ ...fields, loginPassword: 'new-password', clearLoginPassword: 'on' });
++  assert.equal(cleared.loginRewardEnabled, false);
++  assert.equal(cleared.clearLoginPassword, true);
++  assert.equal(cleared.loginPassword, '');
++  for (const overrides of [{ baseUrl: 'https://example.com' }, { baseUrl: 'http://ps.air-outer.com' }, { baseUrl: 'https://ps.air-outer.com:444' }, { baseUrl: 'https://ps.air-outer.com/console' }, { panelType: 'generic' }]) {
++    const result = convert({ ...fields, loginPassword: 'must-not-send', ...overrides });
++    for (const key of ['loginUsername', 'loginPassword', 'loginRewardEnabled', 'clearLoginPassword']) assert.equal(key in result, false);
++  }
++});
++
++test('editing a login reward account never prefills its password and restores its enabled checkbox', () => {
++  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
++  const code = source.slice(source.indexOf('window.edit ='), source.indexOf('\nwindow.run ='));
++  const fields = { loginPassword: { value: '' }, loginUsername: { value: '' }, loginRewardEnabled: { type: 'checkbox', checked: false }, newapiAuthType: { value: '' } };
++  const form = { elements: fields, reset() {} };
++  const nodes = { '#accountForm': form, '#accountSaveError': { textContent: '' }, '#editor': { showModal() {} } };
++  const context = { window: {}, $: selector => nodes[selector], toggleFields() {}, accounts: [{ id: 'second', loginUsername: 'second-user', loginPassword: 'should-never-render', loginRewardEnabled: true, authType: 'cookie' }] };
++  vm.runInNewContext(code, context);
++  context.window.edit('second');
++  assert.equal(fields.loginPassword.value, '');
++  assert.equal(fields.loginUsername.value, 'second-user');
++  assert.equal(fields.loginRewardEnabled.checked, true);
++});
++
++test('batch check-in skips unconfigured login rewards while still processing configured accounts', async () => {
++  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
++  const code = source.slice(source.indexOf('async function runBatch('), source.indexOf("\n$('#pollAll').onclick"));
++  const progress = { textContent: '' }, calls = [], alerts = [];
++  const accounts = [{ id: 'pending', name: '未配置', checkinMode: 'login', loginRewardConfigured: false }, { id: 'ready', name: '已配置', checkinMode: 'login', loginRewardConfigured: true }, { id: 'regular', name: '普通站', checkinMode: 'endpoint' }];
++  const runBatch = vm.runInNewContext(`${code}\nrunBatch;`, { accounts, activeFilter: '', $: () => progress, alert: message => alerts.push(message), api: async url => { calls.push(url); return { lastStatus: 'ok' }; }, load: async () => {} });
++  const button = { textContent: '批量签到', disabled: false };
++  await runBatch('checkin', button);
++  assert.deepEqual(calls, ['/api/accounts/ready/checkin', '/api/accounts/regular/checkin']);
++  assert.match(progress.textContent, /成功 2 个.*已跳过 1 个/);
++  assert.equal(accounts.length, 3, 'filtering must not remove saved accounts');
++  calls.length = 0;
++  await runBatch('poll', button);
++  assert.equal(calls.length, 3, 'balance refresh remains available for all accounts');
++  assert.equal(button.disabled, false);
++  assert.deepEqual(alerts, []);
 +});
  
  test('add-site action clears the previous edit id', () => {
@@ -6583,8 +7489,19 @@
 +exit /b 1
 --- /dev/null
 +++ b/验证记录.md
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,116 @@
 +# Cloudflare 适配验证记录
++
++## 1.1.0-cf.1 / 扩展 1.1.0：AgentRouter 每日登录奖励
++
++- 2026-12-05（Asia/Shanghai）：用户说明 ps.air-outer.com 要退出后重新登录触发奖励，并确认两个账号均用用户名密码登录。
++- 官方公开 /api/status FAQ 明确“需要退出后重新登陆才会到账”；当前前端 index-CSgceqDE.js 以 POST /api/user/login 的 data.checked_in 确认奖励。另核对 qixing-jk/all-api-hub@331d4921526beef9edadce45ad31cbfaa8c5bcaa 的 AgentRouter/nativeLogin 协议，仅参考行为，未复制源码。
++- 精确 HTTPS 根域分流。扩展扫描/导入不再探测普通签到接口；缺领奖配置不入每日领奖队列，执行时也会跳过升级前遗留任务。普通余额刷新不登录、不宣称领奖。
++- 积分台独立设置用户名、加密密码、启用/清除。新登录不带旧 Cookie/Bearer、不操作浏览器退出；单 POST、禁止重定向，不自动重试。公开状态要求验证码时停止；登录和新 session/self 的用户 ID 均匹配才替换该账号会话。
++- 仅 data.checked_in 严格布尔 true 记录成功；false/缺失明确记录奖励未确认，并清理上次成功状态。验证通过的新会话可保存；并发修改身份/凭据/领奖配置时不覆盖新值。
++- 230 项 Node、6 项存储、Wrangler dry-run、原有 62 项 Workers 检查通过。新增领奖 Workers 首跑因 DNS 夹具缺 Question 失败，补齐测试响应后独立重跑 28 项通过，生产代码无需调整。初次完整日志 verification/login-reward-1.1.0-tests.txt；最终新增检查日志 verification/login-reward-runtime-repair.txt。
++- Workers 覆盖双账号密码加密、API脱敏、重启后各自登录/session/余额、普通刷新零登录、每日入队一次及旧队列跳过、奖励未确认不重发POST。Node另覆盖验证码、身份错配、会话错误和并发修改等边界。
++- 本地浏览器夹具验证两个卡片各显示用户 ID 和正确的已配置/待配置状态；待配置账号“重新登录领奖”打开正确账号的编辑框，用户名/密码/启用/清除区域可见、无重叠。未使用真实账号密码；真实云端登录和奖励到账仍待用户配置验证。部署结果在交付说明据实记录。
 +
 +## 1.0.3-cf.1 / 扩展 1.0.6：同站多账号导入
 +
