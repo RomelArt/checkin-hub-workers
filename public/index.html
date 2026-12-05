@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#fff4f8">
+  <title>站点积分台</title>
+  <link rel="stylesheet" href="/style.css?v=20260906-39">
+</head>
+<body>
+<main>
+  <header><div><p class="eyebrow">SITE POINTS HUB</p><h1>站点积分台</h1><p>余额、签到和运行状态，一处看清。 · Cloudflare 免费版适配 cf.1</p></div><button id="logout" class="ghost hidden">退出</button></header>
+  <section id="login" class="panel login"><h2>管理员登录</h2><form id="loginForm"><input name="password" type="password" placeholder="管理密码" required><button>进入控制台</button></form><p id="loginError" class="error"></p></section>
+  <div id="app" class="hidden">
+    <aside class="sidebar"><strong>积分台</strong><button class="nav-button active" data-view="dashboard" onclick="showView('dashboard')">站点面板</button><button class="nav-button" data-view="stats" onclick="showView('stats')">调用统计</button><button class="nav-button" data-view="logs" onclick="showView('logs')">运行日志</button><button class="nav-button alert-nav" data-view="priceAlerts" onclick="showView('priceAlerts')">降价提醒 <span id="priceAlertBadge" class="nav-badge hidden">0</span></button><a class="nav-button public-preview" href="/invites.html" target="_blank" rel="noopener">预览邀请页 ↗</a></aside>
+    <div id="dashboardView" class="page-view">
+    <section class="stats"><article><span>站点</span><strong id="siteCount">0</strong></article><article><span>正常</span><strong id="okCount">0</strong></article><article><span>待处理</span><strong id="errorCount">0</strong></article></section>
+    <section class="poll-tags-panel"><div><h2>轮询标签</h2><p>先添加标签，再给具体站点选择标签；点亮的标签才参与自动轮询和每日签到。默认每 30 分钟刷新余额、北京时间每天 08:00 开始签到。</p></div><form id="addTagForm" class="add-tag-form"><input name="tag" maxlength="30" placeholder="新标签名称" required><button>＋ 添加标签</button></form><div id="pollTags" class="poll-tags"></div></section>
+    <section class="filter-panel"><strong>标签筛选</strong><div id="filterTags" class="poll-tags"></div><span class="hint">筛选后直接拖动卡片，调整站点及轮询顺序。</span></section>
+    <section class="filter-panel import-panel"><strong>浏览器导入</strong><span id="importTokenStatus" class="hint">加载中…</span><button id="genImportToken">生成导入 Token</button><button id="revokeImportToken" class="ghost hidden">吊销</button><label class="import-setting"><input type="checkbox" id="autoCheckinOnImport" checked> 浏览器导入后自动加入签到队列</label><span class="hint">在浏览器扩展中填入积分台地址与导入 Token，即可把已登录的 New API / One API 站点一键收编。</span><div id="importTokenValue" class="import-token-value hidden"></div><div id="importRecords" class="poll-tags"></div></section>
+    <div class="actions"><button id="pollAll">刷新筛选站点</button><button id="checkinAll" class="secondary">签到筛选站点</button><span id="batchProgress" class="batch-progress"></span><button id="add" class="ghost">＋ 添加站点</button></div>
+    <section id="cards" class="cards"></section>
+    </div>
+    <div id="statsView" class="page-view hidden">
+      <section class="stats-title"><div><p class="eyebrow">ACTUAL GATEWAY DATA</p><h2>调用统计</h2><p>只统计真实经过统一网关的请求，不估算金额。</p></div><div class="refresh-box"><small id="statsUpdatedAt">尚未刷新</small><button class="ghost" onclick="loadStats()">刷新统计</button></div></section>
+      <section class="panel stats-filters"><label>站点<select id="statsAccount" onchange="loadStats()"><option value="">全部站点</option></select></label><label>模型<select id="statsModel" onchange="loadStats()"><option value="">全部模型</option></select></label><p id="statsScope">当前范围：全部站点 · 全部模型</p></section>
+      <section class="stats gateway-summary"><article><span>今日请求</span><strong id="todayRequests">0</strong></article><article><span>今日成功率</span><strong id="todaySuccessRate">0%</strong></article><article><span>本月请求</span><strong id="monthRequests">0</strong></article><article><span>累计成功 / 失败</span><strong id="allResults">0 / 0</strong></article><article><span>首站命中率</span><strong id="firstHitRate">0%</strong></article><article><span>自动切换</span><strong id="switchCount">0</strong></article><article><span>平均耗时</span><strong id="averageLatency">—</strong></article><article><span>P95 耗时</span><strong id="p95Latency">—</strong></article></section>
+      <section class="token-summary"><article><span>输入 Token</span><strong id="inputTokens">0</strong><small id="todayInputTokens">今日 0</small></article><article><span>输出 Token</span><strong id="outputTokens">0</strong><small id="todayOutputTokens">今日 0</small></article><article><span>缓存 Token</span><strong id="cachedTokens">0</strong><small id="todayCachedTokens">今日 0</small></article><article><span>总 Token</span><strong id="totalTokens">0</strong><small id="measuredRequests">0 次返回用量</small></article></section>
+      <section class="panel stats-panel"><div class="panel-heading"><h2 id="trendTitle">近 7 天请求</h2><select id="trendRange" onchange="loadStats()"><option value="7">近 7 天</option><option value="30">近 30 天</option></select></div><div id="trendChart" class="trend-chart"></div></section>
+      <section class="ranking-grid"><section class="panel"><h2>站点排行</h2><div id="siteRanking" class="ranking"></div></section><section class="panel"><h2>模型排行</h2><div id="modelRanking" class="ranking"></div></section></section>
+      <section class="ranking-grid"><section class="panel"><h2>失败原因</h2><div id="failureRanking" class="ranking compact-ranking"></div></section><section class="panel"><h2>接口分布</h2><div id="endpointRanking" class="ranking compact-ranking"></div></section></section>
+    </div>
+    <div id="logsView" class="page-view hidden">
+      <section class="stats-title"><div><p class="eyebrow">RUN HISTORY</p><h2>运行日志</h2><p>查看网关、余额轮询和签到的真实执行记录。</p></div><button class="ghost" onclick="loadLogs()">刷新日志</button></section>
+      <section class="panel log-filters"><label>类型<select id="logAction"><option value="">全部类型</option><option value="gateway">网关</option><option value="poll">轮询</option><option value="checkin">签到</option></select></label><label>结果<select id="logStatus"><option value="">全部结果</option><option value="ok">成功</option><option value="error">失败</option><option value="already">已签到</option></select></label><label>站点<select id="logAccount"><option value="">全部站点</option></select></label></section>
+      <section class="panel logs-panel"><div id="logResults" class="log-results"></div></section>
+    </div>
+    <div id="priceAlertsView" class="page-view hidden">
+      <section class="stats-title"><div><p class="eyebrow">PER-CALL PRICE WATCH</p><h2>降价提醒</h2><p>同一个模型在所有站点中单独比较，发现新的最低按次价时提醒。</p></div><div class="refresh-box"><small id="priceAlertsUpdatedAt">尚未扫描</small><button id="scanPrices" onclick="scanPrices()">立即扫描</button></div></section>
+      <section class="stats price-alert-summary"><article><span>监控模型</span><strong id="priceLeaderCount">0</strong></article><article><span>未读提醒</span><strong id="priceUnreadCount">0</strong></article><article><span>监控站点</span><strong id="priceSiteCount">0</strong></article><article><span>本次失败</span><strong id="priceFailureCount">0</strong></article></section>
+      <section class="panel price-filter"><label>筛选模型<input id="priceModelFilter" placeholder="例如 gpt-5.5" oninput="renderPriceAlerts()"></label><p id="priceScanHint">首次扫描只建立价格基准，不产生提醒。</p></section>
+      <section class="ranking-grid price-watch-grid"><section class="panel"><h2>当前最低按次价</h2><div id="priceLeaders" class="price-list"></div></section><section class="panel"><div class="panel-heading"><h2>降价历史</h2><button class="ghost compact-button" onclick="clearPriceAlertHistory()">清空</button></div><div id="priceAlertHistory" class="price-list alerts"></div></section></section>
+    </div>
+  </div>
+</main>
+<dialog id="editor">
+  <form id="accountForm">
+    <h2>添加站点</h2><input name="id" type="hidden">
+    <div class="grid">
+      <label>面板类型<select name="panelType" id="panelType"><option value="auto">自动识别（推荐）</option><option value="newapi">New API / One API</option><option value="generic">自定义 JSON API</option></select></label>
+      <label>余额币种<select name="currency"><option value="auto">跟随站点（推荐）</option><option value="cny">人民币 ¥</option><option value="usd">美元 $</option><option value="raw">原始积分</option></select></label>
+    </div>
+    <label>显示名称<input name="name" required placeholder="例如：星期五"></label>
+    <label>站点地址<input name="baseUrl" type="url" required placeholder="https://api.example.com"></label>
+    <label>公开邀请链接<input name="inviteUrl" type="url" placeholder="https://example.com/register?aff=...；留空则不公开"></label>
+    <p class="hint">公开页只显示上面的“显示名称”，不会暴露站点地址、余额、凭据、Key 或模型信息。</p>
+    <div id="simpleFields"><div class="grid"><label>用户 ID<input name="userId" placeholder="个人中心显示的数字 ID"></label><label>登录 Cookie<input name="credential" class="credential" type="password" placeholder="留空则保留原 Cookie"></label></div><p class="hint">自动使用 Cookie + New-Api-User 请求头，并读取站点货币设置。</p></div>
+    <div id="advancedFields" class="hidden">
+      <div class="grid"><label>余额接口<input name="balancePath" placeholder="/api/user"></label><label>余额字段<input name="balanceField" value="balance" placeholder="data.points"></label></div>
+      <div class="grid"><label>余额除数<input name="balanceDivisor" value="1" inputmode="decimal"></label><label>签到接口<input name="checkinPath" placeholder="/api/checkin"></label></div>
+      <div class="grid"><label>请求方式<select name="checkinMethod"><option>POST</option><option>GET</option></select></label><label>认证方式<select name="authType"><option value="bearer">Bearer Token</option><option value="cookie">Cookie</option><option value="header">自定义请求头</option></select></label></div>
+      <div class="grid"><label>自定义头名称<input name="headerName" placeholder="x-api-key"></label><label>凭据<input name="genericCredential" class="credential" type="password" placeholder="留空则保留原凭据"></label></div>
+      <div class="grid"><label>刷新接口<input name="refreshPath" placeholder="/api/user/auth/refresh"></label><label>刷新 Cookie<input name="refreshCookie" class="credential" type="password" placeholder="new_api_refresh=…，留空则保留"></label></div>
+      <label>续期方式<select name="refreshMode"><option value="http">普通接口刷新</option><option value="browser" disabled>服务器浏览器（免费 Workers 不支持）</option></select></label>
+      <p class="hint">遇到 401 时自动续期。普通刷新由 Cloudflare 携带上面的 Cookie。免费版不运行服务器浏览器；登录失效时可用本地浏览器扩展重新导入。绑定登录 IP 或需要交互验证的站点可能无法自动续期。</p>
+    </div>
+    <label>价格 Cookie<input name="pricingCookie" class="credential" type="password" placeholder="完整 session=…；仅价格接口使用，留空则保留"></label>
+    <p class="hint">所有面板类型都可填写；仅用于读取模型价格，不影响余额、签到和网关认证。</p>
+    <h2 class="form-section">模型价格</h2>
+    <div class="grid"><label>模型 API 地址（v1）<input name="modelBaseUrl" type="url" placeholder="https://api.example.com/v1；留空使用站点地址"></label><label>模型 API Key<input name="apiKey" type="password" placeholder="sk-…，留空则保留原 Key"></label></div>
+    <p class="hint">可直接连接任意 OpenAI 兼容接口，通过 GET /v1/models 拉取模型；测试模型和统一网关也会使用这个地址与 Key。</p>
+    <p class="hint">保存后在站点卡片点击“选择模型”，程序会拉取并分类所有按次模型及价格，再由你选择一个。</p>
+    <p class="hint">仅连接你拥有或获授权的站点；凭据会加密保存。</p>
+    <p id="accountSaveError" class="error"></p>
+    <div class="dialog-actions"><button type="button" id="cancel" class="ghost">取消</button><button id="accountSaveButton">保存</button></div>
+  </form>
+</dialog>
+<dialog id="tagPicker">
+  <div class="model-picker-head"><div><h2 id="tagPickerTitle">选择标签</h2><p>勾选这个站点所属的标签。</p></div><button id="closeTags" class="ghost">关闭</button></div>
+  <form id="tagPickerForm"><div id="tagChoices" class="tag-choices"></div><div class="dialog-actions"><span></span><button>保存标签</button></div></form>
+</dialog>
+<dialog id="modelPicker">
+  <div class="model-picker-head"><div><h2 id="modelPickerTitle">选择模型</h2><p>先选计费方式和分类，再从全部模型中挑一个。</p></div><button id="closeModels" class="ghost">关闭</button></div>
+  <div id="modelBilling" class="model-categories"><button class="billing-button active" data-billing="call" onclick="setBilling('call')">按次</button><button class="billing-button ghost" data-billing="token" onclick="setBilling('token')">按量</button></div>
+  <div id="modelCategories" class="model-categories"></div>
+  <div id="modelChoices" class="model-choices"></div>
+</dialog>
+<script src="/app.js?v=20260906-40"></script>
+</body>
+</html>

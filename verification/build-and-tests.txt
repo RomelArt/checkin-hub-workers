@@ -1,0 +1,204 @@
+
+> checkin-hub-workers@1.0.0-cf.1 test
+> npm run test:upstream && npm run test:storage && npm run build && npm run test:workers
+
+
+> checkin-hub-workers@1.0.0-cf.1 test:upstream
+> node --test test/*.test.js
+
+✔ registry ships built-in adapters and validates their shape (3.1827ms)
+✔ matching picks the highest scoring adapter with confidence and reasons (3.7471ms)
+✔ one-api never ties with new-api on the same protocol shape (0.4221ms)
+✔ low scores resolve to unknown instead of guessing (17.3373ms)
+✔ a tied top score returns ambiguous instead of blindly picking one (1.1769ms)
+✔ adapter match crashes are contained and scored as zero (0.4437ms)
+✔ declarative adapters can register through the normal path (1.4461ms)
+✔ dry-run context blocks every write method but allows reads (41.009ms)
+✔ failures are classified instead of collapsing into one error (3.4747ms)
+✔ legacy newapi accounts run through the new-api adapter without migration (54.0623ms)
+✔ legacy generic accounts keep their balance field and divisor semantics (3.1481ms)
+✔ check-in still classifies business results through the adapter path (11.0919ms)
+✔ run failures carry a failure kind instead of a bare error (4.7772ms)
+✔ new-api adapter exposes read-only capability probes over the context (2.7012ms)
+✔ generic-json adapter reads configured fields over the context (3.4537ms)
+✔ import rejects missing and invalid tokens (135.3811ms)
+✔ creates a verified browser-import account without storing secrets in plaintext (98.9175ms)
+✔ ignores fields the browser is not allowed to set (12.1051ms)
+✔ re-importing the same baseUrl updates instead of duplicating (21.8504ms)
+✔ failed verification saves nothing and keeps the existing credential (18.6602ms)
+✔ newapi imports without a numeric user id are rejected (3.8508ms)
+✔ import refuses plaintext http targets in production mode (5.066ms)
+✔ import refuses loopback targets even over https (3.494ms)
+✔ check endpoint reports existing sites without exposing credentials (17.6461ms)
+✔ revoked tokens stop working immediately (46.7077ms)
+✔ manual accounts created through the admin API keep working alongside imports (4.5787ms)
+✔ confirmed checkin support auto-joins the check-in queue with the tag (17.7957ms)
+✔ unconfirmed checkin support never auto-joins the check-in queue (19.7975ms)
+✔ the auto check-in queue toggle can be turned off and respected (38.6854ms)
+✔ imports record the resolved adapter on the account (0.5491ms)
+✔ declarative configs pass schema validation (4.6264ms)
+✔ declarative configs reject invalid shapes with explicit reasons (3.2375ms)
+✔ declarative adapters match, read balances and classify check-ins (1.1283ms)
+✔ declarative match fails closed when jsonContains tokens are missing (0.2277ms)
+✔ dry-run declarative check-in is blocked before any write request leaves (101.5344ms)
+✔ dedupes tabs by origin and skips non-web and hub pages (12.4136ms)
+✔ extracts numeric user ids from storage without dumping everything (2.8281ms)
+✔ detects a logged-in New API site with balance and checkin state (3.0436ms)
+✔ treats a 404 checkin probe as unconfirmed instead of unsupported (3.4107ms)
+✔ reports a recognized panel with a missing user id for manual completion (0.9958ms)
+✔ reports an expired login after candidate ids were tried (0.549ms)
+✔ marks non-panel sites as unsupported (0.3235ms)
+✔ formats balances with site quota settings (0.6142ms)
+✔ cleans panel suffixes from site titles (3.7152ms)
+✔ summarizes scan results (9.324ms)
+✔ unknown sites surface read-only discovery instead of support claims (2.7533ms)
+✔ sites with no discovery hints stay plainly unsupported (1.1344ms)
+✔ discovery only issues read-only GET requests and classifies candidates (4.9105ms)
+✔ discovery reports unknown endpoints as inconclusive candidates (2.3619ms)
+✔ discovery survives a context that refuses every request (3.7029ms)
+✔ gateway ignores the client model and uses polling sites in saved order (3.0353ms)
+✔ gateway extracts input output and cached tokens from JSON and streams (0.6188ms)
+✔ gateway rejects requests when its client key is missing (106.0039ms)
+✔ notifiers fan out events and isolate sender failures (3.1377ms)
+✔ notifySafe never rejects even when all senders fail (0.5516ms)
+✔ notify with no senders is a silent no-op (0.7755ms)
+✔ price leaders compare only the same exact model name (13.2923ms)
+✔ quota prices are normalized to dollars before comparison (0.3771ms)
+✔ first scan creates a baseline and later lower price creates one unread alert (3.6862ms)
+✔ reads rotated bearer credentials from refresh responses (35.8898ms)
+✔ refreshes bearer auth for nonstandard expired-login responses (1.1559ms)
+✔ recognizes login pages returned with a misleading HTTP 200 (0.2685ms)
+✔ serializes concurrent balance and check-in runs for the same account (7.2724ms)
+✔ reads nested balance fields (0.3112ms)
+✔ recognizes pricing returned by the panel models endpoint (0.2207ms)
+✔ formats New API quota units (0.1679ms)
+✔ classifies check-in business results (0.8276ms)
+✔ formats quota using each site currency settings (35.2707ms)
+✔ supports panels that keep remaining credit in total quota (0.7809ms)
+✔ falls back to New API quota when a custom balance field misses (0.5257ms)
+✔ distinguishes per-call and token model pricing (0.2357ms)
+✔ pricing reuses each panel login authentication (0.125ms)
+✔ pricing can use a dedicated cookie without changing balance auth (0.3498ms)
+✔ direct model API accepts both host and v1 base addresses (18.5725ms)
+✔ only sites with an enabled tag participate in polling (0.2686ms)
+✔ categorizes and keeps only available per-call models (1.9027ms)
+✔ recognizes common token-priced model families (0.292ms)
+✔ supports custom quota-per-call pricing responses (0.2784ms)
+✔ includes token-priced models in the amount catalog (0.1411ms)
+✔ keeps models selectable when the panel has no pricing endpoint (0.1514ms)
+✔ builds the available model list from pricing when v1 models is unauthorized (0.1933ms)
+✔ estimates remaining uses for per-call models (0.302ms)
+✔ signed login survives server memory resets (1.7682ms)
+✔ gateway statistics count logical requests, switches and rankings (49.2567ms)
+✔ add-site action clears the previous edit id (2.287ms)
+✔ site cards include a safe external link (0.4321ms)
+✔ expired login hides the stale dashboard (0.6531ms)
+✔ login explicitly sends cookies and shows progress (3.9626ms)
+✔ dashboard accepts accounts without a selected model price (0.4781ms)
+✔ model picker preserves amount billing instead of forcing per-call (0.4145ms)
+✔ model picker never renders models left over from another site (0.4189ms)
+✔ custom bearer accounts can save automatic refresh settings (0.5577ms)
+✔ server browser routes require the admin session (0.748ms)
+✔ account save reports server validation errors and shows progress (0.6619ms)
+✔ site cards include a real model invocation test (0.3827ms)
+✔ polling is controlled by account tags (0.3515ms)
+✔ tag filter and order controls are available (0.3193ms)
+✔ created tags can be deleted with confirmation (0.362ms)
+✔ batch actions visibly run tagged sites one by one (0.4075ms)
+✔ run logs distinguish gateway traffic (0.33ms)
+✔ left navigation opens a real gateway statistics module (0.4633ms)
+✔ left navigation includes filterable run logs (0.4334ms)
+✔ left navigation includes unread per-call price alerts (0.4237ms)
+✔ public invite preview exposes only chosen names and links (0.402ms)
+✔ browser import panel manages the token lifecycle in the dashboard (0.45ms)
+✔ site cards and records mark browser-imported accounts (0.3011ms)
+✔ import routes use a dedicated token instead of the admin session (0.4051ms)
+✔ import never triggers check-in and reuses the existing verification helpers (0.3153ms)
+✔ runner dispatches through the adapter registry instead of hardcoding panels (0.4039ms)
+✔ adapters cannot bypass the safe fetch layer (1.1172ms)
+✔ adapter system ships template, declarative example and docs (0.632ms)
+✔ failure kinds surface in the dashboard and logs (0.4177ms)
+✔ auto check-in queue toggle is exposed with its server settings route (0.5029ms)
+✔ discovery endpoint stays read-only by construction (0.7787ms)
+✔ notifier abstraction exists with a webhook implementation (0.7937ms)
+ℹ tests 115
+ℹ suites 0
+ℹ pass 115
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1271.1046
+
+> checkin-hub-workers@1.0.0-cf.1 test:storage
+> node cf-tests/storage.mjs
+
+PASS SQLite store preserves upstream blank schema
+PASS upstream AES-GCM credential format round-trips
+PASS multi-megabyte Chinese/emoji data survives chunked SQLite storage
+PASS large original JSON store is split into bounded rows
+PASS failed multi-row writes roll back without losing the existing store
+PASS small writes remove obsolete chunks and retain mutateStore behavior
+Storage checks passed: 6
+
+> checkin-hub-workers@1.0.0-cf.1 build
+> npm run prepare:cf && wrangler deploy --dry-run --outdir .build
+
+
+> checkin-hub-workers@1.0.0-cf.1 prepare:cf
+> node scripts/prepare.mjs
+
+Cloudflare adapter preparation: 0 declarative adapter(s).
+
+ ⛅️ wrangler 4.171.0
+────────────────────
+✨ Read 5 files from the assets directory C:\Users\Administrator\Documents\Codex\2026-12-05\new-chat\outputs\checkin-hub-workers\public
+Total Upload: 1280.14 KiB / gzip: 329.46 KiB
+Your Worker has access to the following bindings:
+Binding                                                Resource                  
+env.HUB (CheckinHub)                                   Durable Object            
+env.ASSETS                                             Assets                    
+env.NODE_ENV ("production")                            Environment Variable      
+env.TZ ("Asia/Shanghai")                               Environment Variable      
+env.AUTO_CHECKIN_HOUR ("8")                            Environment Variable      
+env.POLL_INTERVAL_MINUTES ("30")                       Environment Variable      
+env.PRICE_SCAN_INTERVAL_MINUTES ("30")                 Environment Variable      
+
+--dry-run: exiting now.
+
+> checkin-hub-workers@1.0.0-cf.1 test:workers
+> node cf-tests/runtime.mjs
+
+PASS original frontend is served
+PASS real Workers runtime health
+PASS dashboard requires original session authentication
+PASS wrong password rejected
+PASS original Express login works inside SQLite Durable Object
+PASS session cookie has security attributes
+PASS new database starts empty
+PASS upstream account form API saves encrypted credentials to SQLite
+PASS multiple accounts on the same site are preserved
+PASS dashboard masks stored credentials
+PASS original balance adapter completes in workerd (12.50)
+PASS original check-in adapter sends POST and refreshes balance against an HTTP fixture
+PASS original New API adapter queries status and user quota
+PASS original New API check-in runs successfully against a fixture
+PASS SQLite contains encrypted credential ciphertext
+PASS AsyncLocalStorage isolates different Durable Object databases
+PASS original polling tag configuration works
+PASS account data and session survive Durable Object eviction
+PASS same Cron tick enqueues two polls, two check-ins and price finalization exactly once
+PASS durable alarms drain the queue and execute both automatic check-ins
+PASS scheduler markers survive eviction and prevent duplicate daily check-in
+PASS server browser accurately reports unavailable
+PASS unsupported VNC has an explicit platform message
+PASS upstream log endpoint works
+PASS gateway stays closed without its independent API key
+PASS original browser extension import token can be created
+PASS original extension import settings are retained
+PASS original extension import verifies and saves New API credentials (created)
+PASS extension import probes capability without triggering a check-in
+PASS revoked import token can no longer access import APIs
+PASS account deletion persists alongside extension-imported account
+PASS original statistics endpoint responds
+Workers runtime checks passed: 32

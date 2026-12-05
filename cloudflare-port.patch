@@ -1,0 +1,3362 @@
+--- /dev/null
++++ b/.dev.vars.example
+@@ -0,0 +1,4 @@
++ADMIN_PASSWORD=replace-with-a-long-admin-password
++APP_SECRET=replace-with-at-least-32-random-characters
++# Optional upstream gateway key; leave unset to disable access.
++# GATEWAY_API_KEY=replace-with-a-different-secret
+--- a/.gitignore
++++ b/.gitignore
+@@ -3,4 +3,10 @@
+ .env
+ data/
+ *.log
++.dev.vars
++.dev.vars.*
++!.dev.vars.example
++.wrangler/
++.build/
++cf-tests/.state/
+ .DS_Store
+--- a/README.md
++++ b/README.md
+@@ -1,152 +1,109 @@
+-# Checkin Hub
++# Checkin Hub · Cloudflare 免费版适配
+ 
+-把散落在不同 AI/API 站点里的余额、签到和运行状态放到一个地方管理。
++本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.0.0-cf.1`。
+ 
+-支持自动签到、余额查看、站点导入和多站点统一管理。
+-对于 New API / One API 类站点可以直接识别；其他站点可以通过 Adapter 接入。
++- 原项目：https://github.com/fox988r/checkin-hub
++- 基线提交：`1c5f9549abadbf4e37caa527f75549d23f57b58e`
++- 上游说明完整保存在 `UPSTREAM_README.md`。
++- 不包含此前独立实现的 APIHub 程序、页面、存储或管理 Token 方案。
+ 
+----
++## 免费方案与保留功能
+ 
+-## 为什么做这个
++使用 Cloudflare **Workers Free + SQLite Durable Objects + Static Assets + Cron Triggers**。配置文件会创建数据库绑定和定时任务，不需要购买 VPS、开通 Containers、KV、D1 或 R2。
+ 
+-每天手动打开一堆中转站签到很烦，而且经常忘记哪个站还有余额、哪个站签到失败了。
++保留原项目的站点面板、账号编辑、同站点多账号、标签轮询、余额查询、手动/每日签到、日志、浏览器扩展导入、模型与价格、降价提醒、原有统一网关和调用统计。保留原页面布局与配色，只修改 Cloudflare 相关提示。
+ 
+-原项目（[chloemeadow0-code/api](https://github.com/chloemeadow0-code/api)）已经提供了基础的站点积分管理能力，我在它的基础上继续补了浏览器导入、站点适配和失败诊断，让它更适合长期挂着自己用。
++平台限制：免费 Workers 不运行原项目的服务器 Chromium/VNC，因此服务器浏览器登录与服务器浏览器续期不可用。**本地浏览器扩展导入仍然保留**。普通 HTTP 续期是否成功取决于目标站点；Cloudflare IP 风控、交互验证码、登录态过期等不能保证自动解决。
+ 
+-做完之后确实不再挨个开网站了。顺便开源。
++免费是指在官方免费额度内使用，并非无限资源。仅使用 SQLite 型 Durable Objects；不要将 `new_sqlite_classes` 改成传统 KV 型 `new_classes`。
+ 
+-## 相比原版，我改了什么
++官方依据：
+ 
+-这个 fork 不是换个名字的搬运，主要改动都在"让更多站点能被管起来、出问题能看懂"这一层：
++- Express 支持：https://developers.cloudflare.com/workers/tutorials/deploy-an-express-app/
++- Durable Objects 免费计划与额度：https://developers.cloudflare.com/durable-objects/platform/pricing/
++- Workers 限制：https://developers.cloudflare.com/workers/platform/limits/
+ 
+-### 浏览器一键导入
++## 方法一：把项目放进 GitHub，再由 Cloudflare 部署
+ 
+-不再要求手工复制一堆站点 Cookie 和用户 ID。对于支持的站点，浏览器扩展可以直接从已登录的页面识别站点信息，一键导入自己的 Hub。导入前服务端会先真实验证凭据，验证不过不入库。
++这是网页操作为主的方式。**使用 Workers 项目，不是纯静态 Pages，也不是粘贴单文件的 Hello World 编辑器。**
+ 
+-### Adapter 站点适配体系
++1. 解压源码 ZIP，打开其中的 `checkin-hub-workers` 文件夹。应能直接看到 `package.json`、`wrangler.jsonc`、`public`、`src`、`cf`。
++2. 在自己的 GitHub 中新建一个私人仓库，例如 `my-checkin-hub`。
++3. 上传上述文件夹**里面的文件和子文件夹**。确认仓库根目录直接有 `package.json` 和 `wrangler.jsonc`，不要额外套一层文件夹。不要上传 `.dev.vars`、`.env`、`data` 或任何真实凭据。
++4. 打开 Cloudflare Dashboard → Workers & Pages → 创建应用 → 导入/连接 Git 仓库，选择刚才的仓库。
++5. 配置：
++   - 项目类型：Worker。
++   - 根目录：仓库根目录。
++   - 构建命令：`npm run prepare:cf`。
++   - 部署命令：`npx wrangler deploy`。
++   - Worker 名称：`checkin-hub-free`，与 `wrangler.jsonc` 中的 `name` 保持一致；如界面名称不同，修改其中一处使两者一致。
++   - Node.js：使用 Node.js 24 LTS。
++6. 点击部署。首次部署会创建 SQLite Durable Object 和每 30 分钟一次的 Cron。原来那个 `apihub` Worker 可以暂时保留；此项目默认使用新名称。
++7. 部署后进入这个 Worker → 设置 → 变量与机密，新增下面两项，类型都选 **Secret/机密**：
+ 
+-原版更多是固定的站点逻辑。现在把不同站点拆成独立的 Adapter：每个适配器自己知道怎么判断登录、读余额、识别签到状态、用什么鉴权。新支持一个站点 = 新增一个 adapter 文件 + 一份测试，不再往核心 runner 里堆 if/else。
++   | 名称 | 内容 |
++   | --- | --- |
++   | `ADMIN_PASSWORD` | 你自己设定的管理密码，至少 12 位。以后网页登录就填它。 |
++   | `APP_SECRET` | 至少 32 位随机字符串。用密码管理器生成并保存，用于加密网站 Cookie/Token 和签署会话。 |
+ 
+-### 未知站点只读探测
++8. 保存并部署这些设置，再打开 Worker 的 `https://…workers.dev` 地址。
++9. 输入 `ADMIN_PASSWORD` 登录。若 API 提示缺少 Secret 或 HTTP 503，先检查第 7–8 步。旧版的 `ADMIN_TOKEN` 不是本项目的登录密码，不能代替这两项。
++10. 在 Worker 设置的“绑定”中确认存在 `HUB`；在“触发器/Cron”中确认存在 `*/30 * * * *`。它们来自配置文件，一般不需要手动创建。
+ 
+-对没有适配器的网站可以做安全的只读探测（只发 GET/HEAD/OPTIONS），帮助判断它是否可能支持余额 / 签到接口。**不会对未知接口自动 POST 签到**——写操作只发给已确认的适配器端点。
++如果 Cloudflare 提示必须开通付费计划，先停止，核对导入的是本项目的 `wrangler.jsonc`、迁移字段是 `new_sqlite_classes`，且没有另选 Containers 或付费 Browser Rendering。
+ 
+-### 更清楚的失败原因
++## 方法二：在电脑上用命令部署
+ 
+-签到或轮询失败时，明确归类为登录过期、接口变更、限流、已签到、网络错误、站点不支持等，卡片和日志直接显示具体原因，不再只显示一个模糊的"失败"。
+-
+-### 自动签到标签
+-
+-浏览器导入后，如果适配器确认站点支持签到，会自动给站点加上「自动签到」标签并加入轮询队列（可在后台关闭）。
+-
+-### 通知接口
+-
+-内置 webhook 通知（`NOTIFY_WEBHOOK_URL`）。只在连续签到失败、登录失效、适配器失效、余额明显变化时通知；正常签到成功不打扰。
+-
+-### 原来就有、继续保留的能力
+-
+-这些来自原项目，本 fork 全部保留并兼容：
+-
+-- 多站点余额查看与轮询
+-- 手动 / 定时签到
+-- 运行日志
+-- 模型价格对比与降价提醒
+-- 调用统计
+-- OpenAI 兼容统一网关（`/v1`，多站点自动切换）
+-- 凭据加密存储
+-
+-## 适合谁
+-
+-- 自己有多个 AI API / 中转站账号
+-- 不想每天挨个打开网站签到
+-- 想统一看余额和签到状态
+-- 愿意自己部署一个轻量服务
+-
+-## 快速开始
+-
+-### 本地运行
+-
+-需要 Node.js 20+。
++适合电脑已安装 Node.js 24 的情况。在解压目录打开终端：
+ 
+ ```powershell
+-$env:ADMIN_PASSWORD="换成你的管理密码"
+-$env:APP_SECRET="换成至少32位随机字符串"
+-$env:GATEWAY_API_KEY="换成客户端访问网关时使用的总Key"
+-npm install
+-npm start
++npm ci
++npx wrangler login
++npm run deploy
++npx wrangler secret put ADMIN_PASSWORD
++npx wrangler secret put APP_SECRET
+ ```
+ 
+-打开 `http://localhost:8080`。注意：修改 `APP_SECRET` 后，已保存的加密凭据将无法解密。
++每个 `secret put` 会要求输入对应值；不要把真实值写进脚本、聊天或 GitHub。也可以双击 `部署到Cloudflare.cmd` 完成安装、登录和源码部署，之后按窗口提示设置两个 Secret。
+ 
+-### Zeabur / Docker
++首次部署、尚未设置 Secret 时，API 返回 503 是预期行为；页面不会使用原项目的默认 `admin` 密码放行。设置完即可使用。
+ 
+-1. Zeabur 新建项目选择本仓库，根目录 `Dockerfile` 自动识别。
+-2. 服务变量：`ADMIN_PASSWORD`、`APP_SECRET`（≥32 位随机）、`GATEWAY_API_KEY`。
+-3. **添加持久卷，挂载 `/data`**，否则重新部署后数据全部丢失。
+-4. Networking 绑定域名；健康检查 `https://<域名>/health`。
++## 登录后怎样使用
+ 
+-轮询由进程内定时器完成，为避免重复签到请只运行一个副本。
++1. 点击“添加站点”，填写原项目表单里的名称、网址、面板类型和登录凭据。
++2. New API / One API 类型一般需要网页登录 Cookie 和数字用户 ID。它们不等于用来调用模型的 `sk-…` API Key。也可以安装目录里的 `browser-extension`，在本地浏览器登录目标站点后导入。
++3. 保存后先点单个站点的“刷新”，核对余额，再点“签到”查看真实返回。
++4. 要让站点**自动**运行：添加一个标签，例如“每日签到”，给账号勾选该标签，然后在“轮询标签”处点亮它。只保存账号而未点亮标签，不会自动执行。
++5. 默认每 30 分钟刷新余额；北京时间每天 08:00 后的定时触发将当日签到任务入队。任务逐个执行，可能延后几秒或受平台调度影响。漏过 08:00 时，当天后续触发可补入队。
++6. 同一个网站有两个账号时，可以“添加站点”两次，分别填写各自的 Cookie 和用户 ID。**上游浏览器扩展按站点网址匹配已有账号，重复导入可能覆盖同网址账号**；第二个账号建议通过表单单独新增、维护。
++7. 导入失效时，在本地浏览器重新登录后更新凭据。需要验证码/风控的站点不能承诺无人值守。
+ 
+-### 浏览器扩展（可选，推荐）
++本次沿用原项目的适配器，没有借用此前为四个域名编写的专用规则，也没有拿你的真实账号做签到验证。目标站点是否支持，需要部署后用自己的登录态验证。
+ 
+-扩展位于 [`browser-extension/`](browser-extension/)（Manifest V3，Chrome / Edge / Firefox），详见 [browser-extension/README.md](browser-extension/README.md)。
++## 配置与数据
+ 
+-1. 后台「浏览器导入」面板 → **生成导入 Token**（只显示一次）。
+-2. 加载扩展，填入 Hub 地址与 Token。
+-3. 扫描已打开的标签页 → 勾选支持的站点 → **一键导入**。
++- 非机密变量在 `wrangler.jsonc` 的 `vars` 中；默认时区 `Asia/Shanghai`、签到小时 `8`、余额和价格间隔 `30` 分钟。
++- Cron 为每 30 分钟，间隔变量最小按 30 分钟处理；不要只把变量改成 5 就认为每 5 分钟执行。
++- 上游网关使用独立的可选 `GATEWAY_API_KEY` Secret；不设置时，网关 API 拒绝访问。仅需签到/余额时不用设置它。
++- 可选通知保留原来的 `NOTIFY_WEBHOOK_URL`；不设置就不发送外部通知。
++- 数据保存在 `HUB` 中名为 `main` 的 SQLite Durable Object。更新代码不会清空数据；删除数据库命名空间、改对象名称或改绑新数据库可能丢失访问。
++- **长期保管 `APP_SECRET`。** 随意更换后，原来保存的加密凭据将无法解密，需要重新填写。不要为了重新部署而重新生成它。
++- 本地调试：将 `.dev.vars.example` 复制为 `.dev.vars`，换成自己的测试值，再运行 `npm run dev`。本地数据与云端数据分离；自动任务以已部署的 Cron 为准。
+ 
+-### 高级配置
++## 改动与验证
+ 
+-以上之外的常用环境变量：
++- 原有 Express 路由提取为 `createApp()`，使用 Cloudflare 官方 Node HTTP 兼容层运行。
++- 原有同步 store 接口保留，云端后端改成 SQLite；保留 AES-256-GCM 格式，JSON 分块事务写入以避免单行过大。
++- 原来的进程定时器改成 Cron → 持久任务队列 → DO alarms，按账号拆分执行；每日标记和队列均写入 SQLite。
++- 声明式适配器在构建时从原目录打包，不依赖云端持久文件系统。
++- 保留上游测试；增加真实 workerd/Miniflare 运行时测试和存储测试。测试中的网站请求使用 HTTP/DNS 夹具，不代表目标网站实测。
++- 原 `Dockerfile`、`start-container.sh` 和 `.env.example` 仅保留作上游参考与测试依据，不作为本适配包的部署入口；本包请使用 `wrangler.jsonc`。
+ 
+-| 变量 | 说明 |
+-| --- | --- |
+-| `POLL_INTERVAL_MINUTES` | 余额轮询间隔（分钟） |
+-| `AUTO_CHECKIN_HOUR` | 每日自动签到时间（小时） |
+-| `TZ` | 时区，如 `Asia/Shanghai` |
+-| `NOTIFY_WEBHOOK_URL` | webhook 通知地址 |
+-
+-## 支持范围
+-
+-- ✅ **New API / One API 及兼容面板**：原生支持，开箱即用。
+-- ✅ **自定义 JSON API**：可配置余额接口和字段，有接口就能配。
+-- ⚙️ **Adapter 扩展**：可以自己写适配器接入新站点（见下文）。
+-- 🔍 **未知站点**：只能只读探测，给出候选接口线索，不保证自动支持。
+-- ❌ **验证码 / Turnstile / 风控**：不会尝试绕过。依赖网页点击、没有可调用 HTTP 接口的站点不支持。
+-
+-## 技术实现
+-
+-想自己加站点或了解安全设计的话，看这里。
+-
+-**Adapter Registry**：打开标签页或添加站点时，收集安全上下文后由 Registry 并发执行各适配器的 `match()` 评分，选最高分适配器；同分交人工确认，分数过低标记 unknown。适配器分两类：
+-
+-- **Code Adapter**：复杂站点用，参考 [`adapters/examples/template.js`](adapters/examples/template.js)。
+-- **Declarative Adapter**：简单 JSON API 只写一份 JSON（经 schema 校验），放到 `adapters/declarative/` 即自动注册。
+-
+-新站点接入步骤见 [`adapters/README.md`](adapters/README.md)：先抓包确认接口真实存在，再写适配器，可用管理员的 `POST /api/discover` 做只读探测。
+-
+-**浏览器扩展**：探测在目标页面上下文内做同源请求，Cookie 不经过扩展；Cookie 只在你确认导入时通过 `chrome.cookies` 读取，且只发给你自己的 Hub。导入 Token 只能调用 `/api/import/*`，服务端只存 SHA-256 哈希，可随时吊销。
+-
+-**安全边界**：仅操作你自己拥有或明确授权的账户；不扫浏览历史、不自动登录、不绕验证码 / Turnstile / 风控；仅允许 HTTPS 公网地址（本地开发例外），带 DNS 级 SSRF 内网防护、请求超时与 redirect 限制；所有 Cookie / Bearer / API Key 以 AES-256-GCM 加密存储。
+-
+-**统一网关**：在各站点填上游 Key 并选定模型后，客户端直接把 Base URL 指到 Hub：
+-
+-```text
+-Base URL: https://你的域名/v1
+-API Key: 你设置的 GATEWAY_API_KEY
+-Model: 任意非空名称（自动按站点顺序切换真实模型）
++```powershell
++npm ci
++npm test
+ ```
+ 
+-支持 `/v1/models`、`/v1/chat/completions`、`/v1/responses`、`/v1/embeddings`，任一上游失败自动尝试下一个站点。
++实际验证结果见 `验证记录.md`。未登录你的 Cloudflare 执行部署，也未宣称真实账号签到成功。
+ 
+-**兼容与迁移**：旧账号数据零迁移，只填了 `panelType` 的旧账号运行时自动映射到对应适配器（`newapi → new-api`、`generic → generic-json`）。
+-
+-## 基于什么项目
+-
+-本项目基于 [chloemeadow0-code/api](https://github.com/chloemeadow0-code/api) 进行二次开发，感谢原作者提供基础实现。
+-
+-**License 说明**：上游未提供明确开源许可，因此本仓库不擅自添加新许可证，也不编造授权状态；使用 / 再分发前请自行确认上游许可状态。仅用于你拥有或明确授权的账户，请遵守各站点的服务条款。
+-
+----
+-
+-**Product direction & final review: fox988r** · Built by two silicon workers: **GLM-5.3-Flash & GPT-5.6 Sol**
++原仓库未提供明确的 LICENSE，本适配包不擅自增加上游许可证；保留来源和上游说明。对外发布、分发请遵从原作者授权。
+--- /dev/null
++++ b/UPSTREAM_README.md
+@@ -0,0 +1,152 @@
++# Checkin Hub
++
++把散落在不同 AI/API 站点里的余额、签到和运行状态放到一个地方管理。
++
++支持自动签到、余额查看、站点导入和多站点统一管理。
++对于 New API / One API 类站点可以直接识别；其他站点可以通过 Adapter 接入。
++
++---
++
++## 为什么做这个
++
++每天手动打开一堆中转站签到很烦，而且经常忘记哪个站还有余额、哪个站签到失败了。
++
++原项目（[chloemeadow0-code/api](https://github.com/chloemeadow0-code/api)）已经提供了基础的站点积分管理能力，我在它的基础上继续补了浏览器导入、站点适配和失败诊断，让它更适合长期挂着自己用。
++
++做完之后确实不再挨个开网站了。顺便开源。
++
++## 相比原版，我改了什么
++
++这个 fork 不是换个名字的搬运，主要改动都在"让更多站点能被管起来、出问题能看懂"这一层：
++
++### 浏览器一键导入
++
++不再要求手工复制一堆站点 Cookie 和用户 ID。对于支持的站点，浏览器扩展可以直接从已登录的页面识别站点信息，一键导入自己的 Hub。导入前服务端会先真实验证凭据，验证不过不入库。
++
++### Adapter 站点适配体系
++
++原版更多是固定的站点逻辑。现在把不同站点拆成独立的 Adapter：每个适配器自己知道怎么判断登录、读余额、识别签到状态、用什么鉴权。新支持一个站点 = 新增一个 adapter 文件 + 一份测试，不再往核心 runner 里堆 if/else。
++
++### 未知站点只读探测
++
++对没有适配器的网站可以做安全的只读探测（只发 GET/HEAD/OPTIONS），帮助判断它是否可能支持余额 / 签到接口。**不会对未知接口自动 POST 签到**——写操作只发给已确认的适配器端点。
++
++### 更清楚的失败原因
++
++签到或轮询失败时，明确归类为登录过期、接口变更、限流、已签到、网络错误、站点不支持等，卡片和日志直接显示具体原因，不再只显示一个模糊的"失败"。
++
++### 自动签到标签
++
++浏览器导入后，如果适配器确认站点支持签到，会自动给站点加上「自动签到」标签并加入轮询队列（可在后台关闭）。
++
++### 通知接口
++
++内置 webhook 通知（`NOTIFY_WEBHOOK_URL`）。只在连续签到失败、登录失效、适配器失效、余额明显变化时通知；正常签到成功不打扰。
++
++### 原来就有、继续保留的能力
++
++这些来自原项目，本 fork 全部保留并兼容：
++
++- 多站点余额查看与轮询
++- 手动 / 定时签到
++- 运行日志
++- 模型价格对比与降价提醒
++- 调用统计
++- OpenAI 兼容统一网关（`/v1`，多站点自动切换）
++- 凭据加密存储
++
++## 适合谁
++
++- 自己有多个 AI API / 中转站账号
++- 不想每天挨个打开网站签到
++- 想统一看余额和签到状态
++- 愿意自己部署一个轻量服务
++
++## 快速开始
++
++### 本地运行
++
++需要 Node.js 20+。
++
++```powershell
++$env:ADMIN_PASSWORD="换成你的管理密码"
++$env:APP_SECRET="换成至少32位随机字符串"
++$env:GATEWAY_API_KEY="换成客户端访问网关时使用的总Key"
++npm install
++npm start
++```
++
++打开 `http://localhost:8080`。注意：修改 `APP_SECRET` 后，已保存的加密凭据将无法解密。
++
++### Zeabur / Docker
++
++1. Zeabur 新建项目选择本仓库，根目录 `Dockerfile` 自动识别。
++2. 服务变量：`ADMIN_PASSWORD`、`APP_SECRET`（≥32 位随机）、`GATEWAY_API_KEY`。
++3. **添加持久卷，挂载 `/data`**，否则重新部署后数据全部丢失。
++4. Networking 绑定域名；健康检查 `https://<域名>/health`。
++
++轮询由进程内定时器完成，为避免重复签到请只运行一个副本。
++
++### 浏览器扩展（可选，推荐）
++
++扩展位于 [`browser-extension/`](browser-extension/)（Manifest V3，Chrome / Edge / Firefox），详见 [browser-extension/README.md](browser-extension/README.md)。
++
++1. 后台「浏览器导入」面板 → **生成导入 Token**（只显示一次）。
++2. 加载扩展，填入 Hub 地址与 Token。
++3. 扫描已打开的标签页 → 勾选支持的站点 → **一键导入**。
++
++### 高级配置
++
++以上之外的常用环境变量：
++
++| 变量 | 说明 |
++| --- | --- |
++| `POLL_INTERVAL_MINUTES` | 余额轮询间隔（分钟） |
++| `AUTO_CHECKIN_HOUR` | 每日自动签到时间（小时） |
++| `TZ` | 时区，如 `Asia/Shanghai` |
++| `NOTIFY_WEBHOOK_URL` | webhook 通知地址 |
++
++## 支持范围
++
++- ✅ **New API / One API 及兼容面板**：原生支持，开箱即用。
++- ✅ **自定义 JSON API**：可配置余额接口和字段，有接口就能配。
++- ⚙️ **Adapter 扩展**：可以自己写适配器接入新站点（见下文）。
++- 🔍 **未知站点**：只能只读探测，给出候选接口线索，不保证自动支持。
++- ❌ **验证码 / Turnstile / 风控**：不会尝试绕过。依赖网页点击、没有可调用 HTTP 接口的站点不支持。
++
++## 技术实现
++
++想自己加站点或了解安全设计的话，看这里。
++
++**Adapter Registry**：打开标签页或添加站点时，收集安全上下文后由 Registry 并发执行各适配器的 `match()` 评分，选最高分适配器；同分交人工确认，分数过低标记 unknown。适配器分两类：
++
++- **Code Adapter**：复杂站点用，参考 [`adapters/examples/template.js`](adapters/examples/template.js)。
++- **Declarative Adapter**：简单 JSON API 只写一份 JSON（经 schema 校验），放到 `adapters/declarative/` 即自动注册。
++
++新站点接入步骤见 [`adapters/README.md`](adapters/README.md)：先抓包确认接口真实存在，再写适配器，可用管理员的 `POST /api/discover` 做只读探测。
++
++**浏览器扩展**：探测在目标页面上下文内做同源请求，Cookie 不经过扩展；Cookie 只在你确认导入时通过 `chrome.cookies` 读取，且只发给你自己的 Hub。导入 Token 只能调用 `/api/import/*`，服务端只存 SHA-256 哈希，可随时吊销。
++
++**安全边界**：仅操作你自己拥有或明确授权的账户；不扫浏览历史、不自动登录、不绕验证码 / Turnstile / 风控；仅允许 HTTPS 公网地址（本地开发例外），带 DNS 级 SSRF 内网防护、请求超时与 redirect 限制；所有 Cookie / Bearer / API Key 以 AES-256-GCM 加密存储。
++
++**统一网关**：在各站点填上游 Key 并选定模型后，客户端直接把 Base URL 指到 Hub：
++
++```text
++Base URL: https://你的域名/v1
++API Key: 你设置的 GATEWAY_API_KEY
++Model: 任意非空名称（自动按站点顺序切换真实模型）
++```
++
++支持 `/v1/models`、`/v1/chat/completions`、`/v1/responses`、`/v1/embeddings`，任一上游失败自动尝试下一个站点。
++
++**兼容与迁移**：旧账号数据零迁移，只填了 `panelType` 的旧账号运行时自动映射到对应适配器（`newapi → new-api`、`generic → generic-json`）。
++
++## 基于什么项目
++
++本项目基于 [chloemeadow0-code/api](https://github.com/chloemeadow0-code/api) 进行二次开发，感谢原作者提供基础实现。
++
++**License 说明**：上游未提供明确开源许可，因此本仓库不擅自添加新许可证，也不编造授权状态；使用 / 再分发前请自行确认上游许可状态。仅用于你拥有或明确授权的账户，请遵守各站点的服务条款。
++
++---
++
++**Product direction & final review: fox988r** · Built by two silicon workers: **GLM-5.3-Flash & GPT-5.6 Sol**
+--- a/adapters/registry.js
++++ b/adapters/registry.js
+@@ -3,6 +3,8 @@
+ // - 最高分并列 → ambiguous（不盲选，交人工确认）
+ // - hostname 只能作为辅助信号，本注册表完全依据接口响应特征匹配。
+ import fs from 'node:fs';
++import { currentRuntime } from '../cf/context.js';
++import bundledConfigs from '../cf/declarative-configs.js';
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ import newApi from './new-api.js';
+@@ -22,6 +24,11 @@
+ }
+ 
+ export function loadDeclarativeAdapters(dir) {
++  if (currentRuntime()) {
++    const loaded = bundledConfigs.map(config => registerAdapter(buildDeclarativeAdapter(config)));
++    declarativeLoaded = true;
++    return loaded;
++  }
+   const target = dir || path.join(path.dirname(fileURLToPath(import.meta.url)), 'declarative');
+   let loaded = [];
+   let files = [];
+--- /dev/null
++++ b/cf-tests/runtime.mjs
+@@ -0,0 +1,141 @@
++import assert from 'node:assert/strict';
++import fs from 'node:fs/promises';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
++
++const root = fileURLToPath(new URL('../', import.meta.url));
++const password = 'local-test-password-only';
++const secret = 'local-test-encryption-key-32-characters-minimum';
++let checks = 0;
++let remoteCheckins = 0;
++const remoteRequests = [];
++function check(value, message) { assert.ok(value, message); checks++; console.log(`PASS ${message}`); }
++const mfOptions = convertV4MiniflareOptions({
++  unsafeInspectDurableObjects: true,
++  name: 'checkin-hub-workers-test',
++  modules: true,
++  scriptPath: path.join(root, '.build/worker.js'),
++  compatibilityDate: '2026-12-05',
++  compatibilityFlags: ['nodejs_compat'],
++  bindings: { ADMIN_PASSWORD: password, APP_SECRET: secret, NODE_ENV: 'production', TZ: 'Asia/Shanghai', AUTO_CHECKIN_HOUR: '8' },
++  durableObjects: { HUB: { className: 'CheckinHub', useSQLite: true } },
++  outboundService: async request => {
++    const url = new URL(request.url);
++    remoteRequests.push({ host: url.hostname, path: url.pathname, method: request.method });
++    if (url.hostname === 'cloudflare-dns.com' && url.pathname === '/dns-query') {
++      const ipv6 = ['AAAA', '28'].includes(url.searchParams.get('type'));
++      return Response.json({ Status: 0, Question: [{ name: 'example.com', type: ipv6 ? 28 : 1 }], Answer: ipv6 ? [] : [{ name: 'example.com', type: 1, TTL: 300, data: '93.184.216.34' }] });
++    }
++    if (!['example.com', 'import.example.com'].includes(url.hostname)) return Response.json({ error: `Unexpected outbound destination: ${url.hostname}${url.pathname}` }, { status: 502 });
++    if (!request.headers.get('cookie')) return Response.json({ message: 'unauthorized' }, { status: 401 });
++    if (url.pathname === '/balance') return Response.json({ balance: 12.5 });
++    if (url.pathname === '/checkin' && request.method === 'POST') { remoteCheckins++; return Response.json({ success: true, message: '签到成功' }); }
++    if (url.pathname === '/api/status') return Response.json({ success: true, data: { system_name: 'New API fixture', quota_per_unit: 500000 } });
++    if (url.pathname === '/api/user/self') return Response.json({ success: true, data: { id: 123, quota: 2500000 } });
++    if (url.pathname === '/api/user/checkin') {
++      if (request.method === 'POST') remoteCheckins++;
++      return Response.json({ success: true, message: request.method === 'POST' ? '签到成功' : 'checkin supported', data: {} });
++    }
++    return Response.json({ message: 'Not found' }, { status: 404 });
++  },
++  serviceBindings: {
++    ASSETS: async request => {
++      const pathname = new URL(request.url).pathname;
++      if (pathname !== '/' && !/^\/(?:index\.html|app\.js|style\.css|invites\.html|invites\.js)$/.test(pathname)) return new Response('Not found', { status: 404 });
++      return new Response(await fs.readFile(path.join(root, 'public', pathname === '/' ? 'index.html' : pathname.slice(1))));
++    }
++  }
++});
++mfOptions.workers.push(convertV4MiniflareOptions({
++  name: 'scheduler-test-driver',
++  modules: true,
++  compatibilityDate: '2026-12-05',
++  script: `export default { async fetch(request, env) { return Response.json(await env.HUB.getByName('main').tick(Number(new URL(request.url).searchParams.get('time')))); } };`,
++  durableObjects: { HUB: { className: 'CheckinHub', scriptName: 'checkin-hub-workers-test' } }
++}).workers[0]);
++const mf = new Miniflare(mfOptions);
++async function tick(time) {
++  const driver = await mf.getWorker('scheduler-test-driver');
++  return (await driver.fetch(`https://driver.test/?time=${time}`)).json();
++}
++
++let cookie = '';
++const request = (pathname, method = 'GET', body) => mf.dispatchFetch(`https://hub.example${pathname}`, { method, headers: { ...(cookie ? { cookie } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
++async function json(pathname, method = 'GET', body) { const r = await request(pathname, method, body); const data = await r.json(); assert.ok(r.ok, `${pathname}: HTTP ${r.status}: ${JSON.stringify(data)}`); return data; }
++
++try {
++  check((await (await request('/')).text()).includes('站点积分台'), 'original frontend is served');
++  check((await json('/health')).ok, 'real Workers runtime health');
++  check((await request('/api/dashboard')).status === 401, 'dashboard requires original session authentication');
++  check((await request('/api/login', 'POST', { password: 'wrong' })).status === 401, 'wrong password rejected');
++  const login = await request('/api/login', 'POST', { password });
++  check(login.ok, 'original Express login works inside SQLite Durable Object');
++  const setCookie = login.headers.get('set-cookie');
++  check(setCookie.includes('HttpOnly') && setCookie.includes('Secure') && setCookie.includes('SameSite=Strict'), 'session cookie has security attributes');
++  cookie = setCookie.split(';')[0];
++  check((await json('/api/dashboard')).accounts.length === 0, 'new database starts empty');
++  const account = { name: '运行时测试账号', baseUrl: 'https://example.com', panelType: 'generic', authType: 'cookie', credential: 'test-cookie-not-a-real-secret', balancePath: '/balance', checkinPath: '/checkin', tags: ['每日签到'] };
++  const created = await json('/api/accounts', 'POST', account);
++  check(Boolean(created.id), 'upstream account form API saves encrypted credentials to SQLite');
++  const second = await json('/api/accounts', 'POST', { ...account, name: '同站点第二账号', credential: 'second-test-cookie' });
++  check(second.id !== created.id && (await json('/api/dashboard')).accounts.length === 2, 'multiple accounts on the same site are preserved');
++  const dashboard = await json('/api/dashboard');
++  check(dashboard.accounts.every(a => a.hasCredential && !('credential' in a)), 'dashboard masks stored credentials');
++  const polled = await json(`/api/accounts/${created.id}/poll`, 'POST');
++  check(polled.lastStatus === 'ok' && polled.balance === '12.50', `original balance adapter completes in workerd (${polled.lastError || polled.balance})`);
++  const checked = await json(`/api/accounts/${created.id}/checkin`, 'POST');
++  check(checked.lastCheckinStatus === 'ok' && remoteCheckins === 1, 'original check-in adapter sends POST and refreshes balance against an HTTP fixture');
++  const newapi = await json('/api/accounts', 'POST', { name: 'New API 夹具', baseUrl: 'https://example.com', panelType: 'newapi', userId: '123', authType: 'cookie', credential: 'newapi-test-cookie' });
++  const newapiBalance = await json(`/api/accounts/${newapi.id}/poll`, 'POST');
++  check(newapiBalance.lastStatus === 'ok' && newapiBalance.balanceRaw === 2500000, 'original New API adapter queries status and user quota');
++  check((await json(`/api/accounts/${newapi.id}/checkin`, 'POST')).lastCheckinStatus === 'ok', 'original New API check-in runs successfully against a fixture');
++  await json(`/api/accounts/${newapi.id}`, 'DELETE');
++  const ns = await mf.getDurableObjectNamespace('HUB');
++  const raw = await mf.unsafeGetDurableObjectStorage('checkin-hub-workers-test', 'CheckinHub', { name: 'main' });
++  const saved = await raw.exec('SELECT value FROM hub_state WHERE id = 1');
++  check(!saved[0].value.includes('test-cookie-not-a-real-secret'), 'SQLite contains encrypted credential ciphertext');
++  const other = await ns.getByName('isolated-test').fetch('https://hub.example/api/dashboard', { headers: { cookie } });
++  check((await other.json()).accounts.length === 0, 'AsyncLocalStorage isolates different Durable Object databases');
++  await json('/api/tags', 'POST', { tag: '每日签到' });
++  await json('/api/poll-tags', 'POST', { tag: '每日签到', enabled: true });
++  check((await json('/api/dashboard')).pollTags.includes('每日签到'), 'original polling tag configuration works');
++  await mf.unsafeEvictDurableObject('checkin-hub-workers-test', 'CheckinHub', { name: 'main' });
++  check((await json('/api/dashboard')).accounts.length === 2, 'account data and session survive Durable Object eviction');
++  const timestamp = Date.UTC(2026, 11, 5, 0, 0, 0);
++  const checkinsBeforeCron = remoteCheckins;
++  const firstTick = await tick(timestamp);
++  const secondTick = await tick(timestamp);
++  check(firstTick.pending === secondTick.pending && firstTick.pending === 5, 'same Cron tick enqueues two polls, two check-ins and price finalization exactly once');
++  const deadline = Date.now() + 15000;
++  let pending = firstTick.pending;
++  while (pending && Date.now() < deadline) {
++    await new Promise(resolve => setTimeout(resolve, 300));
++    pending = Number((await raw.exec('SELECT COUNT(*) AS n FROM hub_jobs'))[0].n);
++  }
++  check(pending === 0 && remoteCheckins === checkinsBeforeCron + 2, 'durable alarms drain the queue and execute both automatic check-ins');
++  await mf.unsafeEvictDurableObject('checkin-hub-workers-test', 'CheckinHub', { name: 'main' });
++  check((await tick(timestamp + 60000)).pending === 0, 'scheduler markers survive eviction and prevent duplicate daily check-in');
++  check((await json('/api/browser/status')).available === false, 'server browser accurately reports unavailable');
++  check((await request('/browser')).status === 501, 'unsupported VNC has an explicit platform message');
++  check(Array.isArray((await json('/api/logs')).runs), 'upstream log endpoint works');
++  check((await request('/v1/models')).status === 401, 'gateway stays closed without its independent API key');
++  const rotated = await json('/api/import/token', 'POST');
++  check(Boolean(rotated.token), 'original browser extension import token can be created');
++  check((await json('/api/import/settings')).autoCheckinOnImport !== undefined, 'original extension import settings are retained');
++  const beforeImport = remoteCheckins;
++  const importResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: '扩展导入夹具', baseUrl: 'https://import.example.com', panelType: 'newapi', userId: '123', credential: 'import-test-cookie' }) });
++  const imported = await importResponse.json();
++  check(importResponse.ok && imported.result === 'created', `original extension import verifies and saves New API credentials (${imported.error || imported.result})`);
++  check(remoteCheckins === beforeImport, 'extension import probes capability without triggering a check-in');
++  await json('/api/import/token', 'DELETE');
++  const revoked = await mf.dispatchFetch('https://hub.example/api/import/check?baseUrl=https://import.example.com', { headers: { authorization: `Bearer ${rotated.token}` } });
++  check(revoked.status === 401, 'revoked import token can no longer access import APIs');
++  await json('/api/accounts/' + second.id, 'DELETE');
++  check((await json('/api/dashboard')).accounts.length === 2, 'account deletion persists alongside extension-imported account');
++  check((await json('/api/stats')).days !== null, 'original statistics endpoint responds');
++  await json('/api/logout', 'POST');
++  console.log(`Workers runtime checks passed: ${checks}`);
++} finally {
++  await mf.dispose();
++}
+--- /dev/null
++++ b/cf-tests/storage.mjs
+@@ -0,0 +1,44 @@
++import assert from 'node:assert/strict';
++import { DatabaseSync } from 'node:sqlite';
++import { withRuntime } from '../cf/context.js';
++import { initializeSql } from '../cf/scheduler.js';
++import { readStore, writeStore, encrypt, decrypt, mutateStore } from '../src/store.js';
++
++const db = new DatabaseSync(':memory:');
++const sql = { exec(query, ...values) {
++  const statement = db.prepare(query);
++  const rows = statement.columns().length ? statement.all(...values) : (statement.run(...values), []);
++  return { toArray: () => rows };
++} };
++const runtime = { sql, env: { APP_SECRET: 'storage-test-secret-with-at-least-32-characters' }, waitUntil() {}, transactionSync(fn) {
++  db.exec('BEGIN');
++  try { const value = fn(); db.exec('COMMIT'); return value; } catch (error) { db.exec('ROLLBACK'); throw error; }
++} };
++initializeSql(sql);
++let checks = 0;
++function check(value, message) { assert.ok(value, message); checks++; console.log(`PASS ${message}`); }
++try {
++  withRuntime(runtime, () => {
++    check(readStore().accounts.length === 0, 'SQLite store preserves upstream blank schema');
++    const ciphertext = encrypt('test-only-credential');
++    check(ciphertext !== 'test-only-credential' && decrypt(ciphertext) === 'test-only-credential', 'upstream AES-GCM credential format round-trips');
++    // Force a surrogate pair across the naive 64K boundary, then exceed 2 MiB.
++    const start = JSON.stringify({ payload: '' }).indexOf('""') + 1;
++    const expected = { payload: 'x'.repeat(65535 - start) + '🌟' + '中文🧩'.repeat(230000), accounts: [], runs: [] };
++    writeStore(expected);
++    assert.deepEqual(readStore(), expected);
++    check(true, 'multi-megabyte Chinese/emoji data survives chunked SQLite storage');
++    check(sql.exec('SELECT COUNT(*) AS n FROM hub_state').toArray()[0].n > 1, 'large original JSON store is split into bounded rows');
++    const failing = { ...runtime, sql: { exec(query, ...args) {
++      if (query.startsWith('INSERT INTO hub_state') && args[0] === 2) throw new Error('simulated write failure');
++      return sql.exec(query, ...args);
++    } } };
++    assert.throws(() => withRuntime(failing, () => writeStore({ payload: 'z'.repeat(200000) })), /simulated write failure/);
++    assert.deepEqual(readStore(), expected);
++    check(true, 'failed multi-row writes roll back without losing the existing store');
++    writeStore({ accounts: [], runs: [] });
++    mutateStore(data => data.accounts.push({ id: 'test' }));
++    check(readStore().accounts[0].id === 'test' && sql.exec('SELECT COUNT(*) AS n FROM hub_state').toArray()[0].n === 1, 'small writes remove obsolete chunks and retain mutateStore behavior');
++  });
++  console.log(`Storage checks passed: ${checks}`);
++} finally { db.close(); }
+--- /dev/null
++++ b/cf/context.js
+@@ -0,0 +1,11 @@
++import { AsyncLocalStorage } from 'node:async_hooks';
++
++// The upstream synchronous store API is retained. Each request/alarm uses its
++// own DO's SQLite handle; no mutable global database pointer is used.
++const runtimeContext = new AsyncLocalStorage();
++export const currentRuntime = () => runtimeContext.getStore();
++export const withRuntime = (runtime, task) => runtimeContext.run(runtime, task);
++export function defer(promise) {
++  currentRuntime()?.waitUntil(promise);
++  return promise;
++}
+--- /dev/null
++++ b/cf/declarative-configs.js
+@@ -0,0 +1,2 @@
++// Generated by scripts/prepare.mjs; do not edit.
++export default [];
+--- /dev/null
++++ b/cf/scheduler.js
+@@ -0,0 +1,87 @@
++import { readStore, writeStore } from '../src/store.js';
++import { refreshModelCatalog, runAccount, shouldPoll } from '../src/runner.js';
++import { buildPriceLeaders, updatePriceWatchState } from '../src/price-alerts.js';
++
++export function initializeSql(sql) {
++  sql.exec('CREATE TABLE IF NOT EXISTS hub_state (id INTEGER PRIMARY KEY, value TEXT NOT NULL)');
++  sql.exec('CREATE TABLE IF NOT EXISTS hub_schedule (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
++  sql.exec('CREATE TABLE IF NOT EXISTS hub_jobs (sequence INTEGER PRIMARY KEY AUTOINCREMENT, job_key TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, account_id TEXT, attempts INTEGER NOT NULL DEFAULT 0)');
++}
++const get = (sql, key, fallback = null) => {
++  const rows = sql.exec('SELECT value FROM hub_schedule WHERE key = ?', key).toArray();
++  return rows.length ? JSON.parse(rows[0].value) : fallback;
++};
++const put = (sql, key, value) => sql.exec('INSERT INTO hub_schedule(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', key, JSON.stringify(value));
++const enqueue = (sql, key, kind, id = null) => sql.exec('INSERT OR IGNORE INTO hub_jobs(job_key, kind, account_id) VALUES (?, ?, ?)', key, kind, id);
++export const pendingJobs = sql => Number(sql.exec('SELECT COUNT(*) AS count FROM hub_jobs').toArray()[0].count);
++const interval = value => Math.max(30, Number(value) || 30) * 60000;
++
++// Runs in a synchronous SQLite transaction. Cron retries cannot enqueue the
++// same batch twice, and the queue survives DO eviction and Worker redeployment.
++export function scheduleJobs(sql, env, timestamp = Date.now()) {
++  const now = new Date(timestamp);
++  const date = now.toLocaleDateString('sv-SE', { timeZone: env.TZ || 'Asia/Shanghai' });
++  const hour = Number(new Intl.DateTimeFormat('en', { hour: 'numeric', hourCycle: 'h23', timeZone: env.TZ || 'Asia/Shanghai' }).format(now));
++  const checkinHour = Math.min(23, Math.max(0, Number(env.AUTO_CHECKIN_HOUR ?? 8) || 0));
++  const db = readStore();
++  const eligible = db.accounts.filter(a => shouldPoll(a, db.pollTags || []));
++  if (timestamp >= get(sql, 'nextPollAt', 0)) {
++    for (const account of eligible) enqueue(sql, `poll:${timestamp}:${account.id}`, 'poll', account.id);
++    put(sql, 'nextPollAt', timestamp + interval(env.POLL_INTERVAL_MINUTES));
++  }
++  if (hour >= checkinHour && get(sql, 'lastCheckinDate', '') !== date) {
++    for (const account of eligible) enqueue(sql, `checkin:${date}:${account.id}`, 'checkin', account.id);
++    put(sql, 'lastCheckinDate', date);
++  }
++  const activePriceBatch = sql.exec("SELECT 1 FROM hub_jobs WHERE kind IN ('price', 'price-finalize') LIMIT 1").toArray().length;
++  if (!activePriceBatch && timestamp >= get(sql, 'nextPriceAt', 0)) {
++    const candidates = db.accounts.filter(a => a.enabled !== false && (a.models || []).some(m => m.billing === 'call'));
++    put(sql, 'priceBatch', { monitored: candidates.length, refreshed: 0, errors: [] });
++    for (const account of candidates) enqueue(sql, `price:${timestamp}:${account.id}`, 'price', account.id);
++    enqueue(sql, `price-finalize:${timestamp}`, 'price-finalize');
++    put(sql, 'nextPriceAt', timestamp + interval(env.PRICE_SCAN_INTERVAL_MINUTES));
++  }
++  return { pending: pendingJobs(sql), date, hour };
++}
++
++export async function processNextJob(sql) {
++  const job = sql.exec('SELECT * FROM hub_jobs ORDER BY sequence LIMIT 1').toArray()[0];
++  if (!job) return;
++  if (job.account_id && !readStore().accounts.some(a => a.id === job.account_id && a.enabled !== false)) {
++    sql.exec('DELETE FROM hub_jobs WHERE sequence = ?', job.sequence);
++    return;
++  }
++  try {
++    if (job.kind === 'poll' || job.kind === 'checkin') {
++      // Recheck tag membership in case the user disabled polling after enqueue.
++      const db = readStore();
++      if (shouldPoll(db.accounts.find(a => a.id === job.account_id), db.pollTags || [])) await runAccount(job.account_id, job.kind);
++    } else if (job.kind === 'price') {
++      let failure = null;
++      try { await refreshModelCatalog(job.account_id); } catch (error) { failure = error.message; }
++      const batch = get(sql, 'priceBatch', { monitored: 0, refreshed: 0, errors: [] });
++      if (failure) {
++        const account = readStore().accounts.find(a => a.id === job.account_id);
++        batch.errors.push({ accountId: job.account_id, accountName: account?.name || '已删除站点', message: failure });
++      } else batch.refreshed++;
++      put(sql, 'priceBatch', batch);
++    } else if (job.kind === 'price-finalize') {
++      const db = readStore();
++      updatePriceWatchState(db, buildPriceLeaders(db.accounts), new Date());
++      const batch = get(sql, 'priceBatch', { monitored: 0, refreshed: 0, errors: [] });
++      db.priceWatch.lastScan = { ...batch, failed: batch.errors.length, errors: batch.errors.slice(0, 30) };
++      writeStore(db);
++    }
++    sql.exec('DELETE FROM hub_jobs WHERE sequence = ?', job.sequence);
++  } catch (error) {
++    // Most upstream failures are already recorded by runAccount. Infrastructure
++    // failures get two later retries; a poison job must not block the queue.
++    if (job.attempts >= 2) {
++      const db = readStore();
++      db.runs.unshift({ id: crypto.randomUUID(), accountId: job.account_id || '', action: job.kind, status: 'error', message: `Cloudflare 定时任务失败：${error.message}`, startedAt: new Date().toISOString() });
++      db.runs = db.runs.slice(0, 5000);
++      writeStore(db);
++      sql.exec('DELETE FROM hub_jobs WHERE sequence = ?', job.sequence);
++    } else sql.exec('UPDATE hub_jobs SET attempts = attempts + 1 WHERE sequence = ?', job.sequence);
++  }
++}
+--- /dev/null
++++ b/cf/worker.js
+@@ -0,0 +1,66 @@
++import { DurableObject } from 'cloudflare:workers';
++import { httpServerHandler } from 'cloudflare:node';
++import { createServer } from 'node:http';
++import { createApp } from '../src/server.js';
++import { withRuntime } from './context.js';
++import { initializeSql, scheduleJobs, processNextJob, pendingJobs } from './scheduler.js';
++
++function configurationError(env) {
++  if (!env.ADMIN_PASSWORD || String(env.ADMIN_PASSWORD).length < 12) return '请设置至少 12 位的 ADMIN_PASSWORD Secret。';
++  if (!env.APP_SECRET || String(env.APP_SECRET).length < 32) return '请设置至少 32 位的 APP_SECRET Secret，并长期保管，勿随意更换。';
++  return null;
++}
++function getHub(env) { return env.HUB.getByName('main'); }
++let sharedHandler;
++function expressHandler(env) {
++  // One Node server per isolate, rather than leaking a listening server each
++  // time a DO is evicted and reconstructed. SQLite is scoped through ALS.
++  if (!sharedHandler) sharedHandler = httpServerHandler(createServer(createApp({ password: String(env.ADMIN_PASSWORD || ''), sessionSecret: String(env.APP_SECRET || '') })));
++  return sharedHandler;
++}
++
++export class CheckinHub extends DurableObject {
++  constructor(ctx, env) {
++    super(ctx, env);
++    this.runtime = { sql: ctx.storage.sql, env, waitUntil: p => ctx.waitUntil(p), transactionSync: fn => ctx.storage.transactionSync(fn) };
++    initializeSql(this.runtime.sql);
++    this.handler = expressHandler(env);
++  }
++  async fetch(request) {
++    const error = configurationError(this.env);
++    if (error) return Response.json({ error }, { status: 503 });
++    return withRuntime(this.runtime, () => this.handler.fetch(request, this.env, this.ctx));
++  }
++  async tick(timestamp) {
++    const error = configurationError(this.env);
++    if (error) throw new Error(error);
++    const result = withRuntime(this.runtime, () => this.ctx.storage.transactionSync(() => scheduleJobs(this.runtime.sql, this.env, timestamp)));
++    if (result.pending && await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(Date.now() + 1000);
++    return result;
++  }
++  async alarm() {
++    if (configurationError(this.env)) {
++      await this.ctx.storage.setAlarm(Date.now() + 3600000);
++      return;
++    }
++    // A durable alarm, unlike setInterval, does not keep the object awake.
++    await this.ctx.storage.setAlarm(Date.now() + 60000);
++    await withRuntime(this.runtime, () => processNextJob(this.runtime.sql));
++    if (pendingJobs(this.runtime.sql)) await this.ctx.storage.setAlarm(Date.now() + 1000);
++    else await this.ctx.storage.deleteAlarm();
++  }
++}
++
++export default {
++  async fetch(request, env) {
++    const path = new URL(request.url).pathname;
++    if (!/^\/(?:api(?:\/|$)|v1(?:\/|$)|health$|browser(?:\/|$))/.test(path)) return env.ASSETS.fetch(request);
++    const error = configurationError(env);
++    if (error) return Response.json({ error }, { status: 503 });
++    return getHub(env).fetch(request);
++  },
++  async scheduled(controller, env, ctx) {
++    // Heavy work runs in the SQLite DO, not in the Free Worker's 10 ms budget.
++    ctx.waitUntil(getHub(env).tick(controller.scheduledTime));
++  }
++};
+--- a/notifiers/registry.js
++++ b/notifiers/registry.js
+@@ -3,6 +3,7 @@
+ // 设计原则：只在值得打扰时通知（连续签到失败、登录失效、适配器失效、
+ // 余额明显变化）；正常签到成功默认静默。发送失败绝不影响主流程。
+ 
++import { defer } from '../cf/context.js';
+ const senders = new Map();
+ 
+ export function registerNotifier(id, send) {
+@@ -34,5 +35,5 @@
+ 
+ // 便捷封装：通知永不抛错、永不阻塞主流程。
+ export function notifySafe(event) {
+-  return notify(event).catch(() => []);
++  return defer(notify(event).catch(() => []));
+ }
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -1,17 +1,1322 @@
+ {
+-  "name": "site-points-hub",
+-  "version": "1.0.0",
++  "name": "checkin-hub-workers",
++  "version": "1.0.0-cf.1",
+   "lockfileVersion": 3,
+   "requires": true,
+   "packages": {
+     "": {
+-      "name": "site-points-hub",
+-      "version": "1.0.0",
++      "name": "checkin-hub-workers",
++      "version": "1.0.0-cf.1",
+       "dependencies": {
+         "express": "^5.1.0"
+       },
+-      "engines": {
+-        "node": ">=20"
++      "devDependencies": {
++        "miniflare": "^5.20261201.0-beta",
++        "wrangler": "^4.171.0"
++      },
++      "engines": {
++        "node": ">=22.13.0"
++      }
++    },
++    "node_modules/@cloudflare/kv-asset-handler": {
++      "version": "0.5.1",
++      "resolved": "https://registry.npmjs.org/@cloudflare/kv-asset-handler/-/kv-asset-handler-0.5.1.tgz",
++      "integrity": "sha512-48OysfSW3MkQY1XjkhkpPkgrEkOvgfoyHzA2eyX5wpzFpijC02uWigv3hkNdJdT3C7ybW/U17yYHXeR68pLeww==",
++      "dev": true,
++      "license": "MIT OR Apache-2.0",
++      "engines": {
++        "node": ">=22.0.0"
++      }
++    },
++    "node_modules/@cloudflare/unenv-preset": {
++      "version": "2.16.2",
++      "resolved": "https://registry.npmjs.org/@cloudflare/unenv-preset/-/unenv-preset-2.16.2.tgz",
++      "integrity": "sha512-JBP1+Z7ZSNG/d4mRP+y8VC5dka3tZVMLEZRvS+rzQ4DGV1EoxRFQckcJTTkXbHSQiTj0DtNI01Zwb/V2fX0mvQ==",
++      "dev": true,
++      "license": "MIT OR Apache-2.0",
++      "peerDependencies": {
++        "unenv": "2.0.0-rc.24",
++        "workerd": ">1.20260305.0 <2.0.0-0"
++      },
++      "peerDependenciesMeta": {
++        "workerd": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/@cloudflare/workerd-darwin-64": {
++      "version": "1.20261201.1",
++      "resolved": "https://registry.npmjs.org/@cloudflare/workerd-darwin-64/-/workerd-darwin-64-1.20261201.1.tgz",
++      "integrity": "sha512-3zYOvrvOa2sPrNygPEsrODlvGwq20znmw2pWndOSKPWg2cepdBZfmty90/GhWJJXxmZk6ZSNORFsUEqGTjIBjQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=16"
++      }
++    },
++    "node_modules/@cloudflare/workerd-darwin-arm64": {
++      "version": "1.20261201.1",
++      "resolved": "https://registry.npmjs.org/@cloudflare/workerd-darwin-arm64/-/workerd-darwin-arm64-1.20261201.1.tgz",
++      "integrity": "sha512-oc6uK56CE/VktpEU+cCIKg/o25GwWXPgJjzab7kKUss23Gu3Xqw1y5XKoXnozx40rDmceF4dPXslFGH4dTEtRw==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=16"
++      }
++    },
++    "node_modules/@cloudflare/workerd-linux-64": {
++      "version": "1.20261201.1",
++      "resolved": "https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20261201.1.tgz",
++      "integrity": "sha512-Y+ON1Pd7EFHZXu82kSHC+8/+tcBuSxGPEW0jGU6YC0xk4iY3iieHcDYe9vQDD/NulBZDNqN4eOKJHj8SVR5plQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=16"
++      }
++    },
++    "node_modules/@cloudflare/workerd-linux-arm64": {
++      "version": "1.20261201.1",
++      "resolved": "https://registry.npmjs.org/@cloudflare/workerd-linux-arm64/-/workerd-linux-arm64-1.20261201.1.tgz",
++      "integrity": "sha512-9uTVy8ArDk4hvSUlNv03tZP5la9pXPJUw50STbT2UOT40OmDEN8m/ZGAqyOB0Kki7bJwrJGBzZnTyL0x5gGFRQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=16"
++      }
++    },
++    "node_modules/@cloudflare/workerd-windows-64": {
++      "version": "1.20261201.1",
++      "resolved": "https://registry.npmjs.org/@cloudflare/workerd-windows-64/-/workerd-windows-64-1.20261201.1.tgz",
++      "integrity": "sha512-Vbvb6HttqEwIoB2SNhDfySyubnD+R8aTGv9lqEfg/AFhyqzm6llmRFUuqlCCPp3pNgRGSI1DUhqUVked0A6Pag==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=16"
++      }
++    },
++    "node_modules/@cloudflare/workers-utils": {
++      "version": "0.61.0",
++      "resolved": "https://registry.npmjs.org/@cloudflare/workers-utils/-/workers-utils-0.61.0.tgz",
++      "integrity": "sha512-xJaWBTrLAn/umnvegxIrGemY8wUnKQecmHlPKOcvOHMiLrpKklipTK1XbOk2Qzivpx5yZsiDIjAv9uU8TTIJ6Q==",
++      "dev": true,
++      "license": "MIT OR Apache-2.0",
++      "dependencies": {
++        "@cspotcode/source-map-support": "0.8.1",
++        "chalk": "5.3.0",
++        "dotenv": "16.3.1",
++        "undici": "7.30.2"
++      },
++      "peerDependencies": {
++        "vitest": "^4.1.0 || ^5.0.0"
++      },
++      "peerDependenciesMeta": {
++        "vitest": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/@cspotcode/source-map-support": {
++      "version": "0.8.1",
++      "resolved": "https://registry.npmjs.org/@cspotcode/source-map-support/-/source-map-support-0.8.1.tgz",
++      "integrity": "sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@jridgewell/trace-mapping": "0.3.9"
++      },
++      "engines": {
++        "node": ">=12"
++      }
++    },
++    "node_modules/@emnapi/runtime": {
++      "version": "1.11.3",
++      "resolved": "https://registry.npmjs.org/@emnapi/runtime/-/runtime-1.11.3.tgz",
++      "integrity": "sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==",
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "dependencies": {
++        "tslib": "^2.4.0"
++      }
++    },
++    "node_modules/@esbuild/aix-ppc64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/aix-ppc64/-/aix-ppc64-0.28.2.tgz",
++      "integrity": "sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "aix"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/android-arm": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/android-arm/-/android-arm-0.28.2.tgz",
++      "integrity": "sha512-kXXoiPVVGQcnIYGOeaovwOURpniDBpSq4A03qkQ+BMQqtGG6HYap3xne9C1O1yo4TR3qxlCX5IqqmX6fFo2Lqg==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/android-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/android-arm64/-/android-arm64-0.28.2.tgz",
++      "integrity": "sha512-5YfKeeI8qWfBZIX+u2xZC3Zlb3Os/gLS2sbEKM+I4ZOcsWmHS2WLysCcQZDAFRslDUU5Oiq44gf6PYN1vGwG5A==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/android-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/android-x64/-/android-x64-0.28.2.tgz",
++      "integrity": "sha512-O387ite7SzUyCcy3JQX4P4bLtEA7bLLkx+esve5JHnyYfNTxcVpXZo9jhdB0lTKN44gztELTdU7nS8Nr16Fs1Q==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/darwin-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.28.2.tgz",
++      "integrity": "sha512-n4KqkOQrraxHJcgjM1RvwbigfQKIKJVpM7xp+KsxiyUSrRdIXnt73VhrPAx0fV44hgfmIVKjxMN9J1t5jySVkw==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/darwin-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/darwin-x64/-/darwin-x64-0.28.2.tgz",
++      "integrity": "sha512-uq6suIWYP37qzGddBKPw5QEQPi6HiLGsO7UmkpfyaYNQ3D+rN6w6WfwH+nuqcGXWvawGwxOEroO4YGnFh95azw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/freebsd-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/freebsd-arm64/-/freebsd-arm64-0.28.2.tgz",
++      "integrity": "sha512-n+I0BTSRIoy+d6RPKnEVwql5UwBJolytvY4mAOIEJorKlqgPII8ix6slVVrfZ5Tnj7glIZvloylbB/EJPMWEXw==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/freebsd-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/freebsd-x64/-/freebsd-x64-0.28.2.tgz",
++      "integrity": "sha512-78XJTJkvPs0kz2w61301PJjXl4g7q3JqiYMZ/M/yVI73EHBrCRTgkhu9oqG7vPqq+a/yadEW8aD+agKlk5xrmg==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-arm": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-arm/-/linux-arm-0.28.2.tgz",
++      "integrity": "sha512-XlDnu2q5yoqems+xay6wSAcg9DDD7K9RLKZEBOMZm3ckNpJBvOX20tSfby8KfrrhINDyv9V2YVZKY/SpoGJI8w==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz",
++      "integrity": "sha512-pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-ia32": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-ia32/-/linux-ia32-0.28.2.tgz",
++      "integrity": "sha512-CYbnj78HsIeA+DhgUKgFCfvNsTHFhMMrinUrMZpDXJXKN8T3XViTZ/+wtHeVxEWY8ewSzTFN+nRmSwO2tZaLUQ==",
++      "cpu": [
++        "ia32"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-loong64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-loong64/-/linux-loong64-0.28.2.tgz",
++      "integrity": "sha512-buwkd8nsph4R+ajRvw0qM5Hja/TXQow3ptzWO2EbG/cqcIkHloRrdlBtQlshyYGTNFvfkfJ5tpPLVkY4DtsPfQ==",
++      "cpu": [
++        "loong64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-mips64el": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-mips64el/-/linux-mips64el-0.28.2.tgz",
++      "integrity": "sha512-ZVykbDyk7519VwiNb9Lcj9m8XM6v5V9uKPvrEMkkEedVewf+0itkhahp4HDpgERXhwLRpWFypsGbG/J8s0QjJA==",
++      "cpu": [
++        "mips64el"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-ppc64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-ppc64/-/linux-ppc64-0.28.2.tgz",
++      "integrity": "sha512-CAXl+Dtd9UUuJd8pKKdwh6MLm3MUMiqMPmhZ3tTSXPqfyQ3vDl6R5hZdZ/kYojK4ofXtdfSv1tFq8XzWx3heNQ==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-riscv64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-riscv64/-/linux-riscv64-0.28.2.tgz",
++      "integrity": "sha512-GeXCej4IQtU1B+QlDV8W/RRvbzI3O/Stss+/bCXv4lZls5WGRtu2a+3JkA3i4qIUlMXpcHebWpF8AkJhATowuA==",
++      "cpu": [
++        "riscv64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-s390x": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-s390x/-/linux-s390x-0.28.2.tgz",
++      "integrity": "sha512-3H1weTYZPxt/WOhByszQZybS9w5lKzUn1FDMsgEChbHWQwHYQQRfBxgCcZvPhjHfKyJjIievvMmEUawJrdY9Dg==",
++      "cpu": [
++        "s390x"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.28.2.tgz",
++      "integrity": "sha512-4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/netbsd-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/netbsd-arm64/-/netbsd-arm64-0.28.2.tgz",
++      "integrity": "sha512-sSATRjPeDBg3pdgHoQfoYBob11Kk1FGa9lui5RIHZCoCkJa9QKlvl3/vKz2usCmYYjs7ymJR/2Nnsqe+Hjt5nw==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "netbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/netbsd-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/netbsd-x64/-/netbsd-x64-0.28.2.tgz",
++      "integrity": "sha512-lqnzCV+mM0gIADaKihiCg6ifgfU2L3h5E33rNQBN1Y4MaVGnzryzmvvf7UHxprpQdE8hpqLolJ9Rl+SkIRDpyw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "netbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/openbsd-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/openbsd-arm64/-/openbsd-arm64-0.28.2.tgz",
++      "integrity": "sha512-AL2qJILH7lNjrDmCQDvdxMfAUIv8KMNZOvrwAQ8i8//ntL9FflhOyMJ8OZSMBb8/AWXe3/5v5S20y3zCoZWKoQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/openbsd-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/openbsd-x64/-/openbsd-x64-0.28.2.tgz",
++      "integrity": "sha512-QtiuPytchRyC4rwUKhexJdQKvDuZ6hWloi3igqPQNUJCS1/v9EiO3UTOXR6A3FoMo4fnAKbWJdqaIwhOzh8qEw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/openharmony-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/openharmony-arm64/-/openharmony-arm64-0.28.2.tgz",
++      "integrity": "sha512-WkhYDmpTjLvGlScA1rwjRUmhl4k8oXR3cIbtqWmELgU/dFeHHlEllxDvdWcNJV9rbzCexB5vz8gtNewWLgCT7Q==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openharmony"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/sunos-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/sunos-x64/-/sunos-x64-0.28.2.tgz",
++      "integrity": "sha512-GPMSkTOtMnv2U2F8gxe4Io6qmVs+YKyp832Etqqxr0hFngmXQ3rzwytelm3GIn7T4VviRUlf3sOgBOiTdvaf7g==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "sunos"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/win32-arm64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/win32-arm64/-/win32-arm64-0.28.2.tgz",
++      "integrity": "sha512-PIhhEkE9uPBleRBrQEJpUn7MBnibZzbGzYWPmY3x+YoVg/95zbjB4CxPPOQ8l5tYYM4mMaCthF8/1DIfBQQyWQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/win32-ia32": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/win32-ia32/-/win32-ia32-0.28.2.tgz",
++      "integrity": "sha512-YmJbfTlvU7Sdn9BB+4PRES4oB6pxgS37MAONj+hBr/cpXS1aBPKXxNnDbu+QCWPj0o9dgyxeq79g6c5P8KeuYA==",
++      "cpu": [
++        "ia32"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/win32-x64": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/@esbuild/win32-x64/-/win32-x64-0.28.2.tgz",
++      "integrity": "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@img/colour": {
++      "version": "1.1.0",
++      "resolved": "https://registry.npmjs.org/@img/colour/-/colour-1.1.0.tgz",
++      "integrity": "sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@img/sharp-darwin-arm64": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-darwin-arm64/-/sharp-darwin-arm64-0.35.5.tgz",
++      "integrity": "sha512-QRUlFQ0WxvdWyqqG/WtI3iupfD5rBzmCHXSdPsY91sAtVtTo7Q4cb6zOccZ3gqEqkr0f1As1ehLqmEpDsRf+lg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-darwin-arm64": "1.3.4"
++      }
++    },
++    "node_modules/@img/sharp-darwin-x64": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-darwin-x64/-/sharp-darwin-x64-0.35.5.tgz",
++      "integrity": "sha512-+BR255RhDlpygUpOc/Jdt1nT6DQ3XG/ERo5wbcdOf5Q320dKtPCKPLR1LJs9VGXRaMa8l1uUa0tkCNOXiAxZUw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-darwin-x64": "1.3.4"
++      }
++    },
++    "node_modules/@img/sharp-freebsd-wasm32": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-freebsd-wasm32/-/sharp-freebsd-wasm32-0.35.5.tgz",
++      "integrity": "sha512-Y/z91nEZ4uIBX5X3nfTovjU9lHNKFYbL2lpHCLVNmXQK03VIZvXBBt0KxbPGp2SdGSF+2mQU4e+hQaWOt86iAw==",
++      "dev": true,
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ],
++      "dependencies": {
++        "@img/sharp-wasm32": "0.35.5"
++      },
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-darwin-arm64": {
++      "version": "1.3.4",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.4.tgz",
++      "integrity": "sha512-5R89nBYiRdUlSWJxPhO+GVtaXzXSxKnRu/xqMn3KTA3L9EB9Oy/P+Nn2f2vlhPuUdy/Zusb2DarbyTpGCfEDuw==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-darwin-x64": {
++      "version": "1.3.4",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.4.tgz",
++      "integrity": "sha512-iR2OKH80yi0U+dUplyh3/xdpFvps6YkCwsXenIJxqxR1v9o+xtKTGbS9H7cps+2Vxjc8B1j96p75NmTGjIhtpQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-arm": {
++      "version": "1.3.4",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm/-/sharp-libvips-linux-arm-1.3.4.tgz",
++      "integrity": "sha512-LmRtTsOHuvM2+wlO2Db37dx5MiZhB0FvSunciw48YjdOkZz9KAiRbm8ujeMOA1INqmei5NapFxYEK1D1ZSidmw==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-arm64": {
++      "version": "1.3.4",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm64/-/sharp-libvips-linux-arm64-1.3.4.tgz",
++      "integrity": "sha512-Y3dgX/6lE2QhQb+Gxy0WZxfg9MEm/JBjamZpS2IklP7xIQoKN4hzAm7KcMVGtaVDt3neE9OKBC7vAfonA/Lr1A==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-ppc64": {
++      "version": "1.3.4",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-ppc64/-/sharp-libvips-linux-ppc64-1.3.4.tgz",
++      "integrity": "sha512-Le6boB8Tai0Nis+gIxIpKx68UDVVIqdR8Tin5Yf1z2LJJQLDJvCDRqRu+jC2qCoD+eIomonmOwB4smBRxfVpYQ==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-riscv64": {
++      "version": "1.3.4",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-riscv64/-/sharp-libvips-linux-riscv64-1.3.4.tgz",
++      "integrity": "sha512-aHkkIEHPRdQEegJN20MLmGtxYD9R2wQr3Cwpddnu5+YKMt6Uzax7S9h5gpZTo8wyrGuZSlfQ63OevL5mTyOC7Q==",
++      "cpu": [
++        "riscv64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-s390x": {
++      "version": "1.3.4",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-s390x/-/sharp-libvips-linux-s390x-1.3.4.tgz",
++      "integrity": "sha512-ra/mB6MikESDUO7Yg+Mi95bFBb9GsObURuhnOv3OqknjGe9sZrG8tCe9q0xSIGrtLgvgw0gKnFWcK4blSgQOuQ==",
++      "cpu": [
++        "s390x"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-x64": {
++      "version": "1.3.4",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.3.4.tgz",
++      "integrity": "sha512-GJ//SSXbnwSDes02umB3nDJLFcQzw8a18V8fyhqr6tV515tOEMdImjjxj1AoafMRz56F3PHgftnj1QEKSU1zkw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linuxmusl-arm64": {
++      "version": "1.3.4",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-arm64/-/sharp-libvips-linuxmusl-arm64-1.3.4.tgz",
++      "integrity": "sha512-hvulFwtjUcagsis6BBxHwGFwWoNZjgYmULGVrZcyfNbjA8hKILbRxGg15/7w5HDyXHXUos/j6baAWqnCyQ2DWA==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linuxmusl-x64": {
++      "version": "1.3.4",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-x64/-/sharp-libvips-linuxmusl-x64-1.3.4.tgz",
++      "integrity": "sha512-6zXKeE/p39I1AmA3cJG35eyBGNqNddLnUXjhwBnsGjFPWqf5VKkDBEqaEkPDoTEtkxwi2vv8Tcr2mDyP4So7Fg==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-linux-arm": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-arm/-/sharp-linux-arm-0.35.5.tgz",
++      "integrity": "sha512-LEaXK2WdXVK5ykcw0buWyPMsmLLL2vpHLD6yrNSW+JGEL3BZPA4tpKN6iaMc4AxTTAoaX/sU1rOL51lcIz48ZQ==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-arm": "1.3.4"
++      }
++    },
++    "node_modules/@img/sharp-linux-arm64": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-arm64/-/sharp-linux-arm64-0.35.5.tgz",
++      "integrity": "sha512-LYVx5JTsOM2CBzmxreh+nl64/3H6Xb09iSLknqH47z2T2DFFxDeFLP5y4dJwe6H7uGQlHPyEEtIqyo3DYsRwdQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-arm64": "1.3.4"
++      }
++    },
++    "node_modules/@img/sharp-linux-ppc64": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-ppc64/-/sharp-linux-ppc64-0.35.5.tgz",
++      "integrity": "sha512-QVxAAq8evVRI9ia2vqgwrmWucn5Dfv+JdWzj75pD8omHLPSP7f8p20O8jxzjCcuCEQEOtYOZUmX1hkiZ0kdevA==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-ppc64": "1.3.4"
++      }
++    },
++    "node_modules/@img/sharp-linux-riscv64": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-riscv64/-/sharp-linux-riscv64-0.35.5.tgz",
++      "integrity": "sha512-LtdreXguaavKODPIfzJ4kffx7UNt1omwtK0rch4EBbbSTXPnxWmYSayXdLJw0fJzQ97kHt1gL/yh4tvU+nCyRQ==",
++      "cpu": [
++        "riscv64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-riscv64": "1.3.4"
++      }
++    },
++    "node_modules/@img/sharp-linux-s390x": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-s390x/-/sharp-linux-s390x-0.35.5.tgz",
++      "integrity": "sha512-UZasTOFiYzotTsGOCu42BfUzP6Tu6Do/947iRm1RsLKvlllxwGcn4RN27LibGWceix4Y+Pmw3jsnTcCQIgWjqA==",
++      "cpu": [
++        "s390x"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-s390x": "1.3.4"
++      }
++    },
++    "node_modules/@img/sharp-linux-x64": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.5.tgz",
++      "integrity": "sha512-SxFtLTeJInhAA9Q836kux2vZNeOBQEx658qvbboZScr0wIARym3IcGmW7KpVD5sbVg0Ojy+udFQdayYIZyoNog==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-x64": "1.3.4"
++      }
++    },
++    "node_modules/@img/sharp-linuxmusl-arm64": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linuxmusl-arm64/-/sharp-linuxmusl-arm64-0.35.5.tgz",
++      "integrity": "sha512-9HbMclmI1zlNkFRs3z9/eBtDjfD0sGlrX1z6b1qwmiFY5ElDLh4BC0LPBdVp7z1DXFiKlIcznf+ZlsuZzLxQqg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linuxmusl-arm64": "1.3.4"
++      }
++    },
++    "node_modules/@img/sharp-linuxmusl-x64": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linuxmusl-x64/-/sharp-linuxmusl-x64-0.35.5.tgz",
++      "integrity": "sha512-4KOphqB035HrVdqLZfCgMzzERrQkkzOwRhl4OAkRO1YCldbaFjySXMaK534Mo0V+LndnlJk+sbUyLeU0ULyD1A==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linuxmusl-x64": "1.3.4"
++      }
++    },
++    "node_modules/@img/sharp-wasm32": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-wasm32/-/sharp-wasm32-0.35.5.tgz",
++      "integrity": "sha512-Ptsga1su4tQx+LLF1ECS9U6nz5kmrXKo6XVbtR48Ke3ZRxxgaWBu7IDtEe1quo8hiupwm6WFqxVlXaSf7IINGQ==",
++      "dev": true,
++      "license": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
++      "optional": true,
++      "dependencies": {
++        "@emnapi/runtime": "^1.11.3"
++      },
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-webcontainers-wasm32": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-webcontainers-wasm32/-/sharp-webcontainers-wasm32-0.35.5.tgz",
++      "integrity": "sha512-hfhF/FmoQyTUkA0bIKFOtw536BQSeBMe6BF6QyWlrPxT754+TFLaZ7sKKTfvvM0yJgKgaYTwnFCIZ/GuDw5SUA==",
++      "cpu": [
++        "wasm32"
++      ],
++      "dev": true,
++      "license": "Apache-2.0",
++      "optional": true,
++      "dependencies": {
++        "@img/sharp-wasm32": "0.35.5"
++      },
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-win32-arm64": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-win32-arm64/-/sharp-win32-arm64-0.35.5.tgz",
++      "integrity": "sha512-X4t7g+7ZA5DKblCBEXGjUqqemj4vczING/5viFwAL8h4N3qYeyjwdCvRLHi4EdOUI+2Z7UFlp1VM+p/AuEtm6Q==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "Apache-2.0 AND LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-win32-ia32": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-win32-ia32/-/sharp-win32-ia32-0.35.5.tgz",
++      "integrity": "sha512-5Zm82LoBc43nhwNybZlG7Y1KO//Zhsn306fQl29ZOuStHLGTo3BWL83q3cznX0poxSAMuYL1On/BHBxkBeKr6A==",
++      "cpu": [
++        "ia32"
++      ],
++      "dev": true,
++      "license": "Apache-2.0 AND LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": "^20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-win32-x64": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-win32-x64/-/sharp-win32-x64-0.35.5.tgz",
++      "integrity": "sha512-x76eH0vEiHlcMQu8Y8IenntaACtddpT6W0wmXtWrnKcnKI7ME5DdgqhAD6SEWOEl1v2zDvkZDhFA9KnURwpfqg==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "Apache-2.0 AND LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@jridgewell/resolve-uri": {
++      "version": "3.1.3",
++      "resolved": "https://registry.npmjs.org/@jridgewell/resolve-uri/-/resolve-uri-3.1.3.tgz",
++      "integrity": "sha512-lhTtjtoEArWBjismtfS761S9Hlyn+nIZqOZVYoZ1Xn82PMNMVnk+jj/NhC4fAXGTs7ydONcJiR5vyQBTMDu27g==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=6.0.0"
++      }
++    },
++    "node_modules/@jridgewell/sourcemap-codec": {
++      "version": "1.6.0",
++      "resolved": "https://registry.npmjs.org/@jridgewell/sourcemap-codec/-/sourcemap-codec-1.6.0.tgz",
++      "integrity": "sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw==",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/@jridgewell/trace-mapping": {
++      "version": "0.3.9",
++      "resolved": "https://registry.npmjs.org/@jridgewell/trace-mapping/-/trace-mapping-0.3.9.tgz",
++      "integrity": "sha512-3Belt6tdc8bPgAtbcmdtNJlirVoTmEb5e2gC94PnkwEW9jI6CAHUeoG85tjWP5WquqfavoMtMwiG4P926ZKKuQ==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@jridgewell/resolve-uri": "^3.0.3",
++        "@jridgewell/sourcemap-codec": "^1.4.10"
++      }
++    },
++    "node_modules/@poppinss/colors": {
++      "version": "4.1.6",
++      "resolved": "https://registry.npmjs.org/@poppinss/colors/-/colors-4.1.6.tgz",
++      "integrity": "sha512-H9xkIdFswbS8n1d6vmRd8+c10t2Qe+rZITbbDHHkQixH5+2x1FDGmi/0K+WgWiqQFKPSlIYB7jlH6Kpfn6Fleg==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "kleur": "^4.1.5"
++      }
++    },
++    "node_modules/@poppinss/dumper": {
++      "version": "0.6.5",
++      "resolved": "https://registry.npmjs.org/@poppinss/dumper/-/dumper-0.6.5.tgz",
++      "integrity": "sha512-NBdYIb90J7LfOI32dOewKI1r7wnkiH6m920puQ3qHUeZkxNkQiFnXVWoE6YtFSv6QOiPPf7ys6i+HWWecDz7sw==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@poppinss/colors": "^4.1.5",
++        "@sindresorhus/is": "^7.0.2",
++        "supports-color": "^10.0.0"
++      }
++    },
++    "node_modules/@poppinss/exception": {
++      "version": "1.2.3",
++      "resolved": "https://registry.npmjs.org/@poppinss/exception/-/exception-1.2.3.tgz",
++      "integrity": "sha512-dCED+QRChTVatE9ibtoaxc+WkdzOSjYTKi/+uacHWIsfodVfpsueo3+DKpgU5Px8qXjgmXkSvhXvSCz3fnP9lw==",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/@sindresorhus/is": {
++      "version": "7.2.0",
++      "resolved": "https://registry.npmjs.org/@sindresorhus/is/-/is-7.2.0.tgz",
++      "integrity": "sha512-P1Cz1dWaFfR4IR+U13mqqiGsLFf1KbayybWwdd2vfctdV6hDpUkgCY0nKOLLTMSoRd/jJNjtbqzf13K8DCCXQw==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=18"
++      },
++      "funding": {
++        "url": "https://github.com/sindresorhus/is?sponsor=1"
++      }
++    },
++    "node_modules/@speed-highlight/core": {
++      "version": "1.2.24",
++      "resolved": "https://registry.npmjs.org/@speed-highlight/core/-/core-1.2.24.tgz",
++      "integrity": "sha512-qeW2e1l78afw8VhRPfPQ1Gjj+KU5XFQ/OFV5ti6eTa9bruO7mJyZtA4vw0ofqmA3tKCkROE9xLk3VZoeRc98nw==",
++      "dev": true,
++      "license": "CC0-1.0"
++    },
++    "node_modules/@types/node": {
++      "version": "18.19.130",
++      "resolved": "https://registry.npmjs.org/@types/node/-/node-18.19.130.tgz",
++      "integrity": "sha512-GRaXQx6jGfL8sKfaIDD6OupbIHBr9jv7Jnaml9tB7l4v068PAOXqfcujMMo5PhbIs6ggR1XODELqahT2R8v0fg==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "undici-types": "~5.26.4"
++      }
++    },
++    "node_modules/@types/node-fetch": {
++      "version": "2.6.13",
++      "resolved": "https://registry.npmjs.org/@types/node-fetch/-/node-fetch-2.6.13.tgz",
++      "integrity": "sha512-QGpRVpzSaUs30JBSGPjOg4Uveu384erbHBoT1zeONvyCfwQxIkUshLAOqN/k9EjGviPRmWTTe6aH2qySWKTVSw==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@types/node": "*",
++        "form-data": "^4.0.4"
++      }
++    },
++    "node_modules/@types/yargs": {
++      "version": "17.0.24",
++      "resolved": "https://registry.npmjs.org/@types/yargs/-/yargs-17.0.24.tgz",
++      "integrity": "sha512-6i0aC7jV6QzQB8ne1joVZ0eSFIstHsCrobmOtghM11yGlH0j43FKL2UhWdELkyps0zuf7qVTUVCCR+tgSlyLLw==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@types/yargs-parser": "*"
++      }
++    },
++    "node_modules/@types/yargs-parser": {
++      "version": "21.0.3",
++      "resolved": "https://registry.npmjs.org/@types/yargs-parser/-/yargs-parser-21.0.3.tgz",
++      "integrity": "sha512-I4q9QU9MQv4oEOz4tAHJtNz1cwuLxn2F3xcc2iV5WdqLPpUnj30aUuxt1mAxYTG+oe8CZMV/+6rU4S4gRDzqtQ==",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/abort-controller": {
++      "version": "3.0.0",
++      "resolved": "https://registry.npmjs.org/abort-controller/-/abort-controller-3.0.0.tgz",
++      "integrity": "sha512-h8lQ8tacZYnR3vNQTgibj+tODHI5/+l06Au2Pcriv/Gmet0eaj4TwWH41sO9wnHDiQsEj19q0drzdWdeAHtweg==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "event-target-shim": "^5.0.0"
++      },
++      "engines": {
++        "node": ">=6.5"
+       }
+     },
+     "node_modules/accepts": {
+@@ -27,19 +1332,39 @@
+         "node": ">= 0.6"
+       }
+     },
++    "node_modules/agentkeepalive": {
++      "version": "4.6.0",
++      "resolved": "https://registry.npmjs.org/agentkeepalive/-/agentkeepalive-4.6.0.tgz",
++      "integrity": "sha512-kja8j7PjmncONqaTsB8fQ+wE2mSU2DJ9D4XKoJ5PFWIdRMa6SLSN1ff4mOr4jCbfRSsxR4keIiySJU0N9T5hIQ==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "humanize-ms": "^1.2.1"
++      },
++      "engines": {
++        "node": ">= 8.0.0"
++      }
++    },
++    "node_modules/asynckit": {
++      "version": "0.4.0",
++      "resolved": "https://registry.npmjs.org/asynckit/-/asynckit-0.4.0.tgz",
++      "integrity": "sha512-Oei9OH4tRh0YqU3GxhX79dM/mwVgvbZJaSNaRk+bshkj0S5cfHcgYakreBjrHwatXKbz+IoIdYLxrKim2MjW0Q==",
++      "dev": true,
++      "license": "MIT"
++    },
+     "node_modules/body-parser": {
+-      "version": "2.3.0",
+-      "resolved": "https://registry.npmjs.org/body-parser/-/body-parser-2.3.0.tgz",
+-      "integrity": "sha512-2cGmJupaNgg+QUwVLAucDuWuoMZ6EX9iHDRswZ5lsNYEmwPaRknMPCLZz07yTzVq/83p4o/wzbDZbBrTvGGTIw==",
++      "version": "2.4.0",
++      "resolved": "https://registry.npmjs.org/body-parser/-/body-parser-2.4.0.tgz",
++      "integrity": "sha512-Ifk1KcLrxaGt1occQagQNFNNOqRt1LFuehEnHHzB8Z6cRgIxRU1TBaiIsUiCdA+gy5PL7Y1IX31DNKkRmxtXjQ==",
+       "license": "MIT",
+       "dependencies": {
+         "bytes": "^3.1.2",
+-        "content-type": "^2.0.0",
++        "content-type": "^2.1.0",
+         "debug": "^4.4.3",
+         "http-errors": "^2.0.1",
+-        "iconv-lite": "^0.7.2",
++        "iconv-lite": "^0.7.3",
+         "on-finished": "^2.4.1",
+-        "qs": "^6.15.2",
++        "qs": "^6.16.1",
+         "raw-body": "^3.0.2",
+         "type-is": "^2.1.0"
+       },
+@@ -102,6 +1427,48 @@
+         "url": "https://github.com/sponsors/ljharb"
+       }
+     },
++    "node_modules/chalk": {
++      "version": "5.3.0",
++      "resolved": "https://registry.npmjs.org/chalk/-/chalk-5.3.0.tgz",
++      "integrity": "sha512-dLitG79d+GV1Nb/VYcCDFivJeK1hiukt9QjRNVOsUtTy1rR1YJsmpGGTZ3qJos+uw7WmWF4wUwBd9jxjocFC2w==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": "^12.17.0 || ^14.13 || >=16.0.0"
++      },
++      "funding": {
++        "url": "https://github.com/chalk/chalk?sponsor=1"
++      }
++    },
++    "node_modules/cloudflare": {
++      "version": "5.2.0",
++      "resolved": "https://registry.npmjs.org/cloudflare/-/cloudflare-5.2.0.tgz",
++      "integrity": "sha512-dVzqDpPFYR9ApEC9e+JJshFJZXcw4HzM8W+3DHzO5oy9+8rLC53G7x6fEf9A7/gSuSCxuvndzui5qJKftfIM9A==",
++      "dev": true,
++      "license": "Apache-2.0",
++      "dependencies": {
++        "@types/node": "^18.11.18",
++        "@types/node-fetch": "^2.6.4",
++        "abort-controller": "^3.0.0",
++        "agentkeepalive": "^4.2.1",
++        "form-data-encoder": "1.7.2",
++        "formdata-node": "^4.3.2",
++        "node-fetch": "^2.6.7"
++      }
++    },
++    "node_modules/combined-stream": {
++      "version": "1.0.8",
++      "resolved": "https://registry.npmjs.org/combined-stream/-/combined-stream-1.0.8.tgz",
++      "integrity": "sha512-FQN4MRfuJeHf7cBbBMJFXhKSDq+2kAArBlmRBvcvFE5BB1HZKXtSFASDhdlz9zOYwxh8lDdnvmMOe/+5cdoEdg==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "delayed-stream": "~1.0.0"
++      },
++      "engines": {
++        "node": ">= 0.8"
++      }
++    },
+     "node_modules/content-disposition": {
+       "version": "1.1.0",
+       "resolved": "https://registry.npmjs.org/content-disposition/-/content-disposition-1.1.0.tgz",
+@@ -159,6 +1526,16 @@
+         }
+       }
+     },
++    "node_modules/delayed-stream": {
++      "version": "1.0.0",
++      "resolved": "https://registry.npmjs.org/delayed-stream/-/delayed-stream-1.0.0.tgz",
++      "integrity": "sha512-ZySD7Nf91aLB0RxL4KGrKHBXl7Eds1DAmEdcoVawXnLD7SDhpNgtuII2aAkg7a7QS41jxPSZ17p4VdGnMHk3MQ==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=0.4.0"
++      }
++    },
+     "node_modules/depd": {
+       "version": "2.0.0",
+       "resolved": "https://registry.npmjs.org/depd/-/depd-2.0.0.tgz",
+@@ -166,6 +1543,36 @@
+       "license": "MIT",
+       "engines": {
+         "node": ">= 0.8"
++      }
++    },
++    "node_modules/detect-libc": {
++      "version": "2.1.2",
++      "resolved": "https://registry.npmjs.org/detect-libc/-/detect-libc-2.1.2.tgz",
++      "integrity": "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==",
++      "dev": true,
++      "license": "Apache-2.0",
++      "engines": {
++        "node": ">=8"
++      }
++    },
++    "node_modules/devtools-protocol": {
++      "version": "0.0.1182435",
++      "resolved": "https://registry.npmjs.org/devtools-protocol/-/devtools-protocol-0.0.1182435.tgz",
++      "integrity": "sha512-EmlkWb62wSbQNE1gRZZsi4KZYRaF5Skpp183LhRU7+sadKR06O1dHCjZmFSEG6Kv7P6S/UYLxcY3NlYwqKM99w==",
++      "dev": true,
++      "license": "BSD-3-Clause"
++    },
++    "node_modules/dotenv": {
++      "version": "16.3.1",
++      "resolved": "https://registry.npmjs.org/dotenv/-/dotenv-16.3.1.tgz",
++      "integrity": "sha512-IPzF4w4/Rd94bA9imS68tZBaYyBWSCE47V1RGuMrB94iyTOIEwRmVL2x/4An+6mETpLrKJ5hQkB8W4kFAadeIQ==",
++      "dev": true,
++      "license": "BSD-2-Clause",
++      "engines": {
++        "node": ">=12"
++      },
++      "funding": {
++        "url": "https://github.com/motdotla/dotenv?sponsor=1"
+       }
+     },
+     "node_modules/dunder-proto": {
+@@ -197,6 +1604,16 @@
+         "node": ">= 0.8"
+       }
+     },
++    "node_modules/error-stack-parser-es": {
++      "version": "1.0.5",
++      "resolved": "https://registry.npmjs.org/error-stack-parser-es/-/error-stack-parser-es-1.0.5.tgz",
++      "integrity": "sha512-5qucVt2XcuGMcEGgWI7i+yZpmpByQ8J1lHhcL7PwqCwu9FPP3VUXzT4ltHe5i2z9dePwEHcDVOAfSnHsOlCXRA==",
++      "dev": true,
++      "license": "MIT",
++      "funding": {
++        "url": "https://github.com/sponsors/antfu"
++      }
++    },
+     "node_modules/es-define-property": {
+       "version": "1.0.1",
+       "resolved": "https://registry.npmjs.org/es-define-property/-/es-define-property-1.0.1.tgz",
+@@ -225,6 +1642,64 @@
+       },
+       "engines": {
+         "node": ">= 0.4"
++      }
++    },
++    "node_modules/es-set-tostringtag": {
++      "version": "2.1.0",
++      "resolved": "https://registry.npmjs.org/es-set-tostringtag/-/es-set-tostringtag-2.1.0.tgz",
++      "integrity": "sha512-j6vWzfrGVfyXxge+O0x5sh6cvxAog0a/4Rdd2K36zCMV5eJ+/+tOAngRO8cODMNWbVRdVlmGZQL2YS3yR8bIUA==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "es-errors": "^1.3.0",
++        "get-intrinsic": "^1.2.6",
++        "has-tostringtag": "^1.0.2",
++        "hasown": "^2.0.2"
++      },
++      "engines": {
++        "node": ">= 0.4"
++      }
++    },
++    "node_modules/esbuild": {
++      "version": "0.28.2",
++      "resolved": "https://registry.npmjs.org/esbuild/-/esbuild-0.28.2.tgz",
++      "integrity": "sha512-HKVLS8dvII+xoKW9kmqxbRKrnWEXfJJr/FZhhJmiqIB0e053QNYFqOBouTMO/k5sID4MvCiUCvv8b9M4h32wIA==",
++      "dev": true,
++      "hasInstallScript": true,
++      "license": "MIT",
++      "bin": {
++        "esbuild": "bin/esbuild"
++      },
++      "engines": {
++        "node": ">=18"
++      },
++      "optionalDependencies": {
++        "@esbuild/aix-ppc64": "0.28.2",
++        "@esbuild/android-arm": "0.28.2",
++        "@esbuild/android-arm64": "0.28.2",
++        "@esbuild/android-x64": "0.28.2",
++        "@esbuild/darwin-arm64": "0.28.2",
++        "@esbuild/darwin-x64": "0.28.2",
++        "@esbuild/freebsd-arm64": "0.28.2",
++        "@esbuild/freebsd-x64": "0.28.2",
++        "@esbuild/linux-arm": "0.28.2",
++        "@esbuild/linux-arm64": "0.28.2",
++        "@esbuild/linux-ia32": "0.28.2",
++        "@esbuild/linux-loong64": "0.28.2",
++        "@esbuild/linux-mips64el": "0.28.2",
++        "@esbuild/linux-ppc64": "0.28.2",
++        "@esbuild/linux-riscv64": "0.28.2",
++        "@esbuild/linux-s390x": "0.28.2",
++        "@esbuild/linux-x64": "0.28.2",
++        "@esbuild/netbsd-arm64": "0.28.2",
++        "@esbuild/netbsd-x64": "0.28.2",
++        "@esbuild/openbsd-arm64": "0.28.2",
++        "@esbuild/openbsd-x64": "0.28.2",
++        "@esbuild/openharmony-arm64": "0.28.2",
++        "@esbuild/sunos-x64": "0.28.2",
++        "@esbuild/win32-arm64": "0.28.2",
++        "@esbuild/win32-ia32": "0.28.2",
++        "@esbuild/win32-x64": "0.28.2"
+       }
+     },
+     "node_modules/escape-html": {
+@@ -240,6 +1715,16 @@
+       "license": "MIT",
+       "engines": {
+         "node": ">= 0.6"
++      }
++    },
++    "node_modules/event-target-shim": {
++      "version": "5.0.1",
++      "resolved": "https://registry.npmjs.org/event-target-shim/-/event-target-shim-5.0.1.tgz",
++      "integrity": "sha512-i/2XbnSz/uxRCU6+NdVJgKWDTM427+MqYbkQzD321DuCQJUqOuJKIA0IM2+W2xtYHdKOmZ4dR6fExsd4SXL+WQ==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=6"
+       }
+     },
+     "node_modules/express": {
+@@ -306,6 +1791,67 @@
+         "url": "https://opencollective.com/express"
+       }
+     },
++    "node_modules/form-data": {
++      "version": "4.0.6",
++      "resolved": "https://registry.npmjs.org/form-data/-/form-data-4.0.6.tgz",
++      "integrity": "sha512-vKatAh4SlVfgbv+YtmhiRjhEMJsYpsG1Y2rMQtR+SVSbytsSD1YGzDIcrAJmdFec88u/+VoGmxnl+80gL1tRCQ==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "asynckit": "^0.4.0",
++        "combined-stream": "^1.0.8",
++        "es-set-tostringtag": "^2.1.0",
++        "hasown": "^2.0.4",
++        "mime-types": "^2.1.35"
++      },
++      "engines": {
++        "node": ">= 6"
++      }
++    },
++    "node_modules/form-data-encoder": {
++      "version": "1.7.2",
++      "resolved": "https://registry.npmjs.org/form-data-encoder/-/form-data-encoder-1.7.2.tgz",
++      "integrity": "sha512-qfqtYan3rxrnCk1VYaA4H+Ms9xdpPqvLZa6xmMgFvhO32x7/3J/ExcTd6qpxM0vH2GdMI+poehyBZvqfMTto8A==",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/form-data/node_modules/mime-db": {
++      "version": "1.52.0",
++      "resolved": "https://registry.npmjs.org/mime-db/-/mime-db-1.52.0.tgz",
++      "integrity": "sha512-sPU4uV7dYlvtWJxwwxHD0PuihVNiE7TyAbQ5SWxDCB9mUYvOgroQOwYQQOKPJ8CIbE+1ETVlOoK1UC2nU3gYvg==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">= 0.6"
++      }
++    },
++    "node_modules/form-data/node_modules/mime-types": {
++      "version": "2.1.35",
++      "resolved": "https://registry.npmjs.org/mime-types/-/mime-types-2.1.35.tgz",
++      "integrity": "sha512-ZDY+bPm5zTTF+YpCrAU9nK0UgICYPT0QtT1NZWFv4s++TNkcgVaT0g6+4R2uI4MjQjzysHB1zxuWL50hzaeXiw==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "mime-db": "1.52.0"
++      },
++      "engines": {
++        "node": ">= 0.6"
++      }
++    },
++    "node_modules/formdata-node": {
++      "version": "4.4.1",
++      "resolved": "https://registry.npmjs.org/formdata-node/-/formdata-node-4.4.1.tgz",
++      "integrity": "sha512-0iirZp3uVDjVGt9p49aTaqjk84TrglENEDuqfdlZQ1roC9CWlPk6Avf8EEnZNcAqPonwkG35x4n3ww/1THYAeQ==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "node-domexception": "1.0.0",
++        "web-streams-polyfill": "4.0.0-beta.3"
++      },
++      "engines": {
++        "node": ">= 12.20"
++      }
++    },
+     "node_modules/forwarded": {
+       "version": "0.2.0",
+       "resolved": "https://registry.npmjs.org/forwarded/-/forwarded-0.2.0.tgz",
+@@ -322,6 +1868,21 @@
+       "license": "MIT",
+       "engines": {
+         "node": ">= 0.8"
++      }
++    },
++    "node_modules/fsevents": {
++      "version": "2.3.3",
++      "resolved": "https://registry.npmjs.org/fsevents/-/fsevents-2.3.3.tgz",
++      "integrity": "sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==",
++      "dev": true,
++      "hasInstallScript": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": "^8.16.0 || ^10.6.0 || >=11.0.0"
+       }
+     },
+     "node_modules/function-bind": {
+@@ -394,6 +1955,22 @@
+         "url": "https://github.com/sponsors/ljharb"
+       }
+     },
++    "node_modules/has-tostringtag": {
++      "version": "1.0.2",
++      "resolved": "https://registry.npmjs.org/has-tostringtag/-/has-tostringtag-1.0.2.tgz",
++      "integrity": "sha512-NqADB8VjPFLM2V0VvHUewwwsw0ZWBaIdgo+ieHtK3hasLz4qeCRjYcqfB6AQrBggRKppKF8L52/VqdVsO47Dlw==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "has-symbols": "^1.0.3"
++      },
++      "engines": {
++        "node": ">= 0.4"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/ljharb"
++      }
++    },
+     "node_modules/hasown": {
+       "version": "2.0.4",
+       "resolved": "https://registry.npmjs.org/hasown/-/hasown-2.0.4.tgz",
+@@ -426,6 +2003,16 @@
+         "url": "https://opencollective.com/express"
+       }
+     },
++    "node_modules/humanize-ms": {
++      "version": "1.2.1",
++      "resolved": "https://registry.npmjs.org/humanize-ms/-/humanize-ms-1.2.1.tgz",
++      "integrity": "sha512-Fl70vYtsAFb/C06PTS9dZBo7ihau+Tu/DNCk/OyHhea07S+aeMWpFFkUaXRa8fI+ScZbEI8dfSxwY7gxZ9SAVQ==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "ms": "^2.0.0"
++      }
++    },
+     "node_modules/iconv-lite": {
+       "version": "0.7.3",
+       "resolved": "https://registry.npmjs.org/iconv-lite/-/iconv-lite-0.7.3.tgz",
+@@ -463,6 +2050,16 @@
+       "integrity": "sha512-hvpoI6korhJMnej285dSg6nu1+e6uxs7zG3BYAm5byqDsgJNWwxzM6z6iZiAgQR4TJ30JmBTOwqZUw3WlyH3AQ==",
+       "license": "MIT"
+     },
++    "node_modules/kleur": {
++      "version": "4.1.5",
++      "resolved": "https://registry.npmjs.org/kleur/-/kleur-4.1.5.tgz",
++      "integrity": "sha512-o+NO+8WrRiQEE4/7nwRJhN1HWpVmJm511pBHUxPLtp0BUISzlBplORYSmTclCnJvQq2tKu/sgl3xVpkc7ZWuQQ==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=6"
++      }
++    },
+     "node_modules/math-intrinsics": {
+       "version": "1.1.0",
+       "resolved": "https://registry.npmjs.org/math-intrinsics/-/math-intrinsics-1.1.0.tgz",
+@@ -520,6 +2117,32 @@
+       "funding": {
+         "type": "opencollective",
+         "url": "https://opencollective.com/express"
++      }
++    },
++    "node_modules/miniflare": {
++      "version": "5.20261201.0-beta",
++      "resolved": "https://registry.npmjs.org/miniflare/-/miniflare-5.20261201.0-beta.tgz",
++      "integrity": "sha512-fzuDddbIUf8kSsip5APBAoA3zniIrSdSiiIycXRBFB06B4zC8/++0NEeXu9JelO8ezcKsJpViM8BsL7CzNFNpQ==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@cspotcode/source-map-support": "0.8.1",
++        "sharp": "0.35.5",
++        "undici": "7.30.2",
++        "workerd": "1.20261201.1",
++        "ws": "8.23.1",
++        "youch": "4.1.0-beta.10"
++      },
++      "engines": {
++        "node": ">=22.12.0"
++      },
++      "peerDependencies": {
++        "kerberos": "^2.0.0"
++      },
++      "peerDependenciesMeta": {
++        "kerberos": {
++          "optional": true
++        }
+       }
+     },
+     "node_modules/ms": {
+@@ -557,6 +2180,48 @@
+         "url": "https://opencollective.com/express"
+       }
+     },
++    "node_modules/node-domexception": {
++      "version": "1.0.0",
++      "resolved": "https://registry.npmjs.org/node-domexception/-/node-domexception-1.0.0.tgz",
++      "integrity": "sha512-/jKZoMpw0F8GRwl4/eLROPA3cfcXtLApP0QzLmUT/HuPCZWyB7IY9ZrMeKw2O/nFIqPQB3PVM9aYm0F312AXDQ==",
++      "deprecated": "Use your platform's native DOMException instead",
++      "dev": true,
++      "funding": [
++        {
++          "type": "github",
++          "url": "https://github.com/sponsors/jimmywarting"
++        },
++        {
++          "type": "github",
++          "url": "https://paypal.me/jimmywarting"
++        }
++      ],
++      "license": "MIT",
++      "engines": {
++        "node": ">=10.5.0"
++      }
++    },
++    "node_modules/node-fetch": {
++      "version": "2.7.0",
++      "resolved": "https://registry.npmjs.org/node-fetch/-/node-fetch-2.7.0.tgz",
++      "integrity": "sha512-c4FRfUm/dbcWZ7U+1Wq0AwCyFL+3nt2bEw05wfxSz+DWpWsitgmSgYmy2dQdWyKC1694ELPqMs/YzUSNozLt8A==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "whatwg-url": "^5.0.0"
++      },
++      "engines": {
++        "node": "4.x || >=6.0.0"
++      },
++      "peerDependencies": {
++        "encoding": "^0.1.0"
++      },
++      "peerDependenciesMeta": {
++        "encoding": {
++          "optional": true
++        }
++      }
++    },
+     "node_modules/object-inspect": {
+       "version": "1.13.4",
+       "resolved": "https://registry.npmjs.org/object-inspect/-/object-inspect-1.13.4.tgz",
+@@ -609,10 +2274,17 @@
+         "url": "https://opencollective.com/express"
+       }
+     },
++    "node_modules/pathe": {
++      "version": "2.0.3",
++      "resolved": "https://registry.npmjs.org/pathe/-/pathe-2.0.3.tgz",
++      "integrity": "sha512-WUjGcAqP1gQacoQe+OBJsFA7Ld4DyXuUIjZ5cc75cLHvJ7dtNsTugphxIADwspS+AraAUePCKrSVtPLFj/F88w==",
++      "dev": true,
++      "license": "MIT"
++    },
+     "node_modules/proxy-addr": {
+-      "version": "2.0.7",
+-      "resolved": "https://registry.npmjs.org/proxy-addr/-/proxy-addr-2.0.7.tgz",
+-      "integrity": "sha512-llQsMLSUDUPT44jdrU/O37qlnifitDP+ZwrmmZcoSKyLKvtZxpyV0n2/bD/N4tBAAZ/gJEdZU7KMraoK1+XYAg==",
++      "version": "2.0.8",
++      "resolved": "https://registry.npmjs.org/proxy-addr/-/proxy-addr-2.0.8.tgz",
++      "integrity": "sha512-5nnx0yGyVUcY6t9RnWcARWtwT9F1D8O9rt08htPvnd49W1IgZtmLkhu9WfMzQj1cFxjHIO6connUNVW5k7AVyQ==",
+       "license": "MIT",
+       "dependencies": {
+         "forwarded": "0.2.0",
+@@ -620,12 +2292,16 @@
+       },
+       "engines": {
+         "node": ">= 0.10"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/express"
+       }
+     },
+     "node_modules/qs": {
+-      "version": "6.16.0",
+-      "resolved": "https://registry.npmjs.org/qs/-/qs-6.16.0.tgz",
+-      "integrity": "sha512-h6fhOIaRrID2CbEY2fqs+7t+UXZo+MLAnU5gRIq85uFtdiUPCdsApMlHhXogKVM4HM2DVbIjGNTTYH2OcmP1vA==",
++      "version": "6.17.1",
++      "resolved": "https://registry.npmjs.org/qs/-/qs-6.17.1.tgz",
++      "integrity": "sha512-jd3COkaKVgGUW+ZHyEHCG9bH7RoaaiWuMgzsIBjUMVjLAaWGWpoUAVwljVvBHxRu/2qEHnadLGZrkutYUBPQJA==",
+       "license": "BSD-3-Clause",
+       "dependencies": {
+         "es-define-property": "^1.0.1",
+@@ -687,6 +2363,19 @@
+       "resolved": "https://registry.npmjs.org/safer-buffer/-/safer-buffer-2.1.2.tgz",
+       "integrity": "sha512-YZo3K82SD7Riyi0E1EQPojLz7kpepnSQI9IyPbHHg1XXXevb5dJI7tpyN2ADxGcQbHG7vcyRHk0cbwqcQriUtg==",
+       "license": "MIT"
++    },
++    "node_modules/semver": {
++      "version": "7.8.6",
++      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
++      "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",
++      "dev": true,
++      "license": "ISC",
++      "bin": {
++        "semver": "bin/semver.js"
++      },
++      "engines": {
++        "node": ">=10"
++      }
+     },
+     "node_modules/send": {
+       "version": "1.2.1",
+@@ -739,6 +2428,56 @@
+       "integrity": "sha512-E5LDX7Wrp85Kil5bhZv46j8jOeboKq5JMmYM3gVGdGH8xFpPWXUMsNrlODCrkoxMEeNi/XZIwuRvY4XNwYMJpw==",
+       "license": "ISC"
+     },
++    "node_modules/sharp": {
++      "version": "0.35.5",
++      "resolved": "https://registry.npmjs.org/sharp/-/sharp-0.35.5.tgz",
++      "integrity": "sha512-Ywn4OnzGukp7CDMrp08RQ50YKmuwG47brZgIVPTvBaaAfQlRlygrRqSrxdCiL9M+LlzLBiJ68IR1QqvzHyjC7g==",
++      "dev": true,
++      "license": "Apache-2.0",
++      "dependencies": {
++        "@img/colour": "^1.1.0",
++        "detect-libc": "^2.1.2",
++        "semver": "^7.8.5"
++      },
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-darwin-arm64": "0.35.5",
++        "@img/sharp-darwin-x64": "0.35.5",
++        "@img/sharp-freebsd-wasm32": "0.35.5",
++        "@img/sharp-libvips-darwin-arm64": "1.3.4",
++        "@img/sharp-libvips-darwin-x64": "1.3.4",
++        "@img/sharp-libvips-linux-arm": "1.3.4",
++        "@img/sharp-libvips-linux-arm64": "1.3.4",
++        "@img/sharp-libvips-linux-ppc64": "1.3.4",
++        "@img/sharp-libvips-linux-riscv64": "1.3.4",
++        "@img/sharp-libvips-linux-s390x": "1.3.4",
++        "@img/sharp-libvips-linux-x64": "1.3.4",
++        "@img/sharp-libvips-linuxmusl-arm64": "1.3.4",
++        "@img/sharp-libvips-linuxmusl-x64": "1.3.4",
++        "@img/sharp-linux-arm": "0.35.5",
++        "@img/sharp-linux-arm64": "0.35.5",
++        "@img/sharp-linux-ppc64": "0.35.5",
++        "@img/sharp-linux-riscv64": "0.35.5",
++        "@img/sharp-linux-s390x": "0.35.5",
++        "@img/sharp-linux-x64": "0.35.5",
++        "@img/sharp-linuxmusl-arm64": "0.35.5",
++        "@img/sharp-linuxmusl-x64": "0.35.5",
++        "@img/sharp-webcontainers-wasm32": "0.35.5",
++        "@img/sharp-win32-arm64": "0.35.5",
++        "@img/sharp-win32-ia32": "0.35.5",
++        "@img/sharp-win32-x64": "0.35.5"
++      },
++      "peerDependenciesMeta": {
++        "@types/node": {
++          "optional": true
++        }
++      }
++    },
+     "node_modules/side-channel": {
+       "version": "1.1.1",
+       "resolved": "https://registry.npmjs.org/side-channel/-/side-channel-1.1.1.tgz",
+@@ -820,6 +2559,19 @@
+         "node": ">= 0.8"
+       }
+     },
++    "node_modules/supports-color": {
++      "version": "10.2.2",
++      "resolved": "https://registry.npmjs.org/supports-color/-/supports-color-10.2.2.tgz",
++      "integrity": "sha512-SS+jx45GF1QjgEXQx4NJZV9ImqmO2NPz5FNsIHrsDjh2YsHnawpan7SNQ1o8NuhrbHZy9AZhIoCUiCeaW/C80g==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=18"
++      },
++      "funding": {
++        "url": "https://github.com/chalk/supports-color?sponsor=1"
++      }
++    },
+     "node_modules/toidentifier": {
+       "version": "1.0.1",
+       "resolved": "https://registry.npmjs.org/toidentifier/-/toidentifier-1.0.1.tgz",
+@@ -829,6 +2581,21 @@
+         "node": ">=0.6"
+       }
+     },
++    "node_modules/tr46": {
++      "version": "0.0.3",
++      "resolved": "https://registry.npmjs.org/tr46/-/tr46-0.0.3.tgz",
++      "integrity": "sha512-N3WMsuqV66lT30CrXNbEjx4GEwlow3v6rr4mCcv6prnfwhS01rkgyFdjPNBYd9br7LpXV1+Emh01fHnq2Gdgrw==",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/tslib": {
++      "version": "2.9.1",
++      "resolved": "https://registry.npmjs.org/tslib/-/tslib-2.9.1.tgz",
++      "integrity": "sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA==",
++      "dev": true,
++      "license": "0BSD",
++      "optional": true
++    },
+     "node_modules/type-is": {
+       "version": "2.1.0",
+       "resolved": "https://registry.npmjs.org/type-is/-/type-is-2.1.0.tgz",
+@@ -860,6 +2627,33 @@
+         "url": "https://opencollective.com/express"
+       }
+     },
++    "node_modules/undici": {
++      "version": "7.30.2",
++      "resolved": "https://registry.npmjs.org/undici/-/undici-7.30.2.tgz",
++      "integrity": "sha512-mLyPQnHwUxaM/rideoK/+KL8DaAJLRl4aBCfmX444aCSLnIaomqPLtNRe2jdCYcsk5wZzXrDIQC8ZeYNRAYyIA==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=20.18.1"
++      }
++    },
++    "node_modules/undici-types": {
++      "version": "5.26.5",
++      "resolved": "https://registry.npmjs.org/undici-types/-/undici-types-5.26.5.tgz",
++      "integrity": "sha512-JlCMO+ehdEIKqlFxk6IfVoAUVmgz7cU7zD/h9XZ0qzeosSHmUJVOzSQvvYSYWXkFXC+IfLKSIffhv0sVZup6pA==",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/unenv": {
++      "version": "2.0.0-rc.24",
++      "resolved": "https://registry.npmjs.org/unenv/-/unenv-2.0.0-rc.24.tgz",
++      "integrity": "sha512-i7qRCmY42zmCwnYlh9H2SvLEypEFGye5iRmEMKjcGi7zk9UquigRjFtTLz0TYqr0ZGLZhaMHl/foy1bZR+Cwlw==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "pathe": "^2.0.3"
++      }
++    },
+     "node_modules/unpipe": {
+       "version": "1.0.0",
+       "resolved": "https://registry.npmjs.org/unpipe/-/unpipe-1.0.0.tgz",
+@@ -877,12 +2671,170 @@
+       "engines": {
+         "node": ">= 0.8"
+       }
++    },
++    "node_modules/web-streams-polyfill": {
++      "version": "4.0.0-beta.3",
++      "resolved": "https://registry.npmjs.org/web-streams-polyfill/-/web-streams-polyfill-4.0.0-beta.3.tgz",
++      "integrity": "sha512-QW95TCTaHmsYfHDybGMwO5IJIM93I/6vTRk+daHTWFPhwh+C8Cg7j7XyKrwrj8Ib6vYXe0ocYNrmzY4xAAN6ug==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">= 14"
++      }
++    },
++    "node_modules/webidl-conversions": {
++      "version": "3.0.1",
++      "resolved": "https://registry.npmjs.org/webidl-conversions/-/webidl-conversions-3.0.1.tgz",
++      "integrity": "sha512-2JAn3z8AR6rjK8Sm8orRC0h/bcl/DqL7tRPdGZ4I1CjdF+EaMLmYxBHyXuKL849eucPFhvBoxMsflfOb8kxaeQ==",
++      "dev": true,
++      "license": "BSD-2-Clause"
++    },
++    "node_modules/whatwg-url": {
++      "version": "5.0.0",
++      "resolved": "https://registry.npmjs.org/whatwg-url/-/whatwg-url-5.0.0.tgz",
++      "integrity": "sha512-saE57nupxk6v3HY35+jzBwYa0rKSy0XR8JSxZPwgLr7ys0IBzhGviA1/TUGJLmSVqs8pb9AnvICXEuOHLprYTw==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "tr46": "~0.0.3",
++        "webidl-conversions": "^3.0.0"
++      }
++    },
++    "node_modules/workerd": {
++      "version": "1.20261201.1",
++      "resolved": "https://registry.npmjs.org/workerd/-/workerd-1.20261201.1.tgz",
++      "integrity": "sha512-HbaelaaUD7TvytkuIadqsHyHIV95bIdP9GCFKhcPFc1hsvBXNOAhC97cpgl9YLlWuql2AGBFzchyjxmjQv5Biw==",
++      "dev": true,
++      "hasInstallScript": true,
++      "license": "Apache-2.0",
++      "bin": {
++        "workerd": "bin/workerd"
++      },
++      "engines": {
++        "node": ">=16"
++      },
++      "optionalDependencies": {
++        "@cloudflare/workerd-darwin-64": "1.20261201.1",
++        "@cloudflare/workerd-darwin-arm64": "1.20261201.1",
++        "@cloudflare/workerd-linux-64": "1.20261201.1",
++        "@cloudflare/workerd-linux-arm64": "1.20261201.1",
++        "@cloudflare/workerd-windows-64": "1.20261201.1"
++      }
++    },
++    "node_modules/wrangler": {
++      "version": "4.171.0",
++      "resolved": "https://registry.npmjs.org/wrangler/-/wrangler-4.171.0.tgz",
++      "integrity": "sha512-pXilcA3/5anwhJxMXvkI+FAG6s4zReAMdIVqprK14duLgAoV6/CLBsg1Zl30nUuflUCMiIWJzDvAUiFSNJDi3w==",
++      "dev": true,
++      "license": "MIT OR Apache-2.0",
++      "dependencies": {
++        "@cloudflare/kv-asset-handler": "0.5.1",
++        "@cloudflare/unenv-preset": "2.16.2",
++        "@cloudflare/workers-utils": "0.61.0",
++        "@cspotcode/source-map-support": "0.8.1",
++        "@types/yargs": "17.0.24",
++        "cloudflare": "5.2.0",
++        "devtools-protocol": "0.0.1182435",
++        "esbuild": "0.28.2",
++        "miniflare": "5.20261201.0-beta",
++        "path-to-regexp": "6.3.0",
++        "undici": "7.30.2",
++        "unenv": "2.0.0-rc.24",
++        "workerd": "1.20261201.1"
++      },
++      "bin": {
++        "cf-wrangler": "bin/cf-wrangler.js",
++        "wrangler": "bin/wrangler.js",
++        "wrangler2": "bin/wrangler.js"
++      },
++      "engines": {
++        "node": ">=22.12.0"
++      },
++      "optionalDependencies": {
++        "fsevents": "2.3.3"
++      },
++      "peerDependencies": {
++        "@cloudflare/workers-types": "^5.20261201.1"
++      },
++      "peerDependenciesMeta": {
++        "@cloudflare/workers-types": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/wrangler/node_modules/path-to-regexp": {
++      "version": "6.3.0",
++      "resolved": "https://registry.npmjs.org/path-to-regexp/-/path-to-regexp-6.3.0.tgz",
++      "integrity": "sha512-Yhpw4T9C6hPpgPeA28us07OJeqZ5EzQTkbfwuhsUg0c237RomFoETJgmp2sa3F/41gfLE6G5cqcYwznmeEeOlQ==",
++      "dev": true,
++      "license": "MIT"
+     },
+     "node_modules/wrappy": {
+       "version": "1.0.2",
+       "resolved": "https://registry.npmjs.org/wrappy/-/wrappy-1.0.2.tgz",
+       "integrity": "sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==",
+       "license": "ISC"
++    },
++    "node_modules/ws": {
++      "version": "8.23.1",
++      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.1.tgz",
++      "integrity": "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=10.0.0"
++      },
++      "peerDependencies": {
++        "bufferutil": "^4.0.1",
++        "utf-8-validate": ">=5.0.2"
++      },
++      "peerDependenciesMeta": {
++        "bufferutil": {
++          "optional": true
++        },
++        "utf-8-validate": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/youch": {
++      "version": "4.1.0-beta.10",
++      "resolved": "https://registry.npmjs.org/youch/-/youch-4.1.0-beta.10.tgz",
++      "integrity": "sha512-rLfVLB4FgQneDr0dv1oddCVZmKjcJ6yX6mS4pU82Mq/Dt9a3cLZQ62pDBL4AUO+uVrCvtWz3ZFUL2HFAFJ/BXQ==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@poppinss/colors": "^4.1.5",
++        "@poppinss/dumper": "^0.6.4",
++        "@speed-highlight/core": "^1.2.7",
++        "cookie": "^1.0.2",
++        "youch-core": "^0.3.3"
++      }
++    },
++    "node_modules/youch-core": {
++      "version": "0.3.3",
++      "resolved": "https://registry.npmjs.org/youch-core/-/youch-core-0.3.3.tgz",
++      "integrity": "sha512-ho7XuGjLaJ2hWHoK8yFnsUGy2Y5uDpqSTq1FkHLK4/oqKtyUU1AFbOOxY4IpC9f0fTLjwYbslUz0Po5BpD1wrA==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@poppinss/exception": "^1.2.2",
++        "error-stack-parser-es": "^1.0.5"
++      }
++    },
++    "node_modules/youch/node_modules/cookie": {
++      "version": "1.1.1",
++      "resolved": "https://registry.npmjs.org/cookie/-/cookie-1.1.1.tgz",
++      "integrity": "sha512-ei8Aos7ja0weRpFzJnEA9UHJ/7XQmqglbRwnf2ATjcB9Wq874VKH9kfjjirM6UhU2/E5fFYadylyhFldcqSidQ==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=18"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/express"
++      }
+     }
+   }
+ }
+--- a/package.json
++++ b/package.json
+@@ -1,6 +1,6 @@
+ {
+-  "name": "checkin-hub",
+-  "version": "1.0.0",
++  "name": "checkin-hub-workers",
++  "version": "1.0.0-cf.1",
+   "private": true,
+   "type": "module",
+   "repository": {
+@@ -8,12 +8,24 @@
+     "url": "https://github.com/fox988r/checkin-hub.git"
+   },
+   "scripts": {
+-    "start": "node src/server.js",
+-    "dev": "node --watch src/server.js",
+-    "test": "node --test"
++    "prepare:cf": "node scripts/prepare.mjs",
++    "start": "npm run dev",
++    "dev": "npm run prepare:cf && wrangler dev",
++    "build": "npm run prepare:cf && wrangler deploy --dry-run --outdir .build",
++    "deploy": "npm run prepare:cf && wrangler deploy",
++    "test:upstream": "node --test test/*.test.js",
++    "test:workers": "node cf-tests/runtime.mjs",
++    "test": "npm run test:upstream && npm run test:storage && npm run build && npm run test:workers",
++    "test:storage": "node cf-tests/storage.mjs"
+   },
+-  "engines": { "node": ">=20" },
++  "engines": {
++    "node": ">=22.13.0"
++  },
+   "dependencies": {
+     "express": "^5.1.0"
++  },
++  "devDependencies": {
++    "miniflare": "^5.20261201.0-beta",
++    "wrangler": "^4.171.0"
+   }
+ }
+--- a/public/index.html
++++ b/public/index.html
+@@ -9,13 +9,13 @@
+ </head>
+ <body>
+ <main>
+-  <header><div><p class="eyebrow">SITE POINTS HUB</p><h1>站点积分台</h1><p>余额、签到和运行状态，一处看清。</p></div><button id="logout" class="ghost hidden">退出</button></header>
++  <header><div><p class="eyebrow">SITE POINTS HUB</p><h1>站点积分台</h1><p>余额、签到和运行状态，一处看清。 · Cloudflare 免费版适配 cf.1</p></div><button id="logout" class="ghost hidden">退出</button></header>
+   <section id="login" class="panel login"><h2>管理员登录</h2><form id="loginForm"><input name="password" type="password" placeholder="管理密码" required><button>进入控制台</button></form><p id="loginError" class="error"></p></section>
+   <div id="app" class="hidden">
+     <aside class="sidebar"><strong>积分台</strong><button class="nav-button active" data-view="dashboard" onclick="showView('dashboard')">站点面板</button><button class="nav-button" data-view="stats" onclick="showView('stats')">调用统计</button><button class="nav-button" data-view="logs" onclick="showView('logs')">运行日志</button><button class="nav-button alert-nav" data-view="priceAlerts" onclick="showView('priceAlerts')">降价提醒 <span id="priceAlertBadge" class="nav-badge hidden">0</span></button><a class="nav-button public-preview" href="/invites.html" target="_blank" rel="noopener">预览邀请页 ↗</a></aside>
+     <div id="dashboardView" class="page-view">
+     <section class="stats"><article><span>站点</span><strong id="siteCount">0</strong></article><article><span>正常</span><strong id="okCount">0</strong></article><article><span>待处理</span><strong id="errorCount">0</strong></article></section>
+-    <section class="poll-tags-panel"><div><h2>轮询标签</h2><p>先添加标签，再给具体站点选择标签；点亮的标签才参与轮询。</p></div><form id="addTagForm" class="add-tag-form"><input name="tag" maxlength="30" placeholder="新标签名称" required><button>＋ 添加标签</button></form><div id="pollTags" class="poll-tags"></div></section>
++    <section class="poll-tags-panel"><div><h2>轮询标签</h2><p>先添加标签，再给具体站点选择标签；点亮的标签才参与自动轮询和每日签到。默认每 30 分钟刷新余额、北京时间每天 08:00 开始签到。</p></div><form id="addTagForm" class="add-tag-form"><input name="tag" maxlength="30" placeholder="新标签名称" required><button>＋ 添加标签</button></form><div id="pollTags" class="poll-tags"></div></section>
+     <section class="filter-panel"><strong>标签筛选</strong><div id="filterTags" class="poll-tags"></div><span class="hint">筛选后直接拖动卡片，调整站点及轮询顺序。</span></section>
+     <section class="filter-panel import-panel"><strong>浏览器导入</strong><span id="importTokenStatus" class="hint">加载中…</span><button id="genImportToken">生成导入 Token</button><button id="revokeImportToken" class="ghost hidden">吊销</button><label class="import-setting"><input type="checkbox" id="autoCheckinOnImport" checked> 浏览器导入后自动加入签到队列</label><span class="hint">在浏览器扩展中填入积分台地址与导入 Token，即可把已登录的 New API / One API 站点一键收编。</span><div id="importTokenValue" class="import-token-value hidden"></div><div id="importRecords" class="poll-tags"></div></section>
+     <div class="actions"><button id="pollAll">刷新筛选站点</button><button id="checkinAll" class="secondary">签到筛选站点</button><span id="batchProgress" class="batch-progress"></span><button id="add" class="ghost">＋ 添加站点</button></div>
+@@ -61,8 +61,8 @@
+       <div class="grid"><label>请求方式<select name="checkinMethod"><option>POST</option><option>GET</option></select></label><label>认证方式<select name="authType"><option value="bearer">Bearer Token</option><option value="cookie">Cookie</option><option value="header">自定义请求头</option></select></label></div>
+       <div class="grid"><label>自定义头名称<input name="headerName" placeholder="x-api-key"></label><label>凭据<input name="genericCredential" class="credential" type="password" placeholder="留空则保留原凭据"></label></div>
+       <div class="grid"><label>刷新接口<input name="refreshPath" placeholder="/api/user/auth/refresh"></label><label>刷新 Cookie<input name="refreshCookie" class="credential" type="password" placeholder="new_api_refresh=…，留空则保留"></label></div>
+-      <label>续期方式<select name="refreshMode"><option value="http">普通接口刷新</option><option value="browser">服务器浏览器（需远程登录一次）</option></select></label>
+-      <p class="hint">遇到 401 时自动续期。普通刷新会从 Zeabur 携带上面的 Cookie；若站点绑定登录 IP，可选择服务器浏览器，然后在站点卡片点击“浏览器登录”。</p>
++      <label>续期方式<select name="refreshMode"><option value="http">普通接口刷新</option><option value="browser" disabled>服务器浏览器（免费 Workers 不支持）</option></select></label>
++      <p class="hint">遇到 401 时自动续期。普通刷新由 Cloudflare 携带上面的 Cookie。免费版不运行服务器浏览器；登录失效时可用本地浏览器扩展重新导入。绑定登录 IP 或需要交互验证的站点可能无法自动续期。</p>
+     </div>
+     <label>价格 Cookie<input name="pricingCookie" class="credential" type="password" placeholder="完整 session=…；仅价格接口使用，留空则保留"></label>
+     <p class="hint">所有面板类型都可填写；仅用于读取模型价格，不影响余额、签到和网关认证。</p>
+--- /dev/null
++++ b/scripts/prepare.mjs
+@@ -0,0 +1,10 @@
++import fs from 'node:fs/promises';
++import { fileURLToPath } from 'node:url';
++
++const root = new URL('../', import.meta.url);
++const configs = [];
++for (const name of (await fs.readdir(new URL('adapters/declarative/', root))).sort()) {
++  if (name.endsWith('.json')) configs.push(JSON.parse(await fs.readFile(new URL(`adapters/declarative/${name}`, root), 'utf8')));
++}
++await fs.writeFile(new URL('cf/declarative-configs.js', root), `// Generated by scripts/prepare.mjs; do not edit.\nexport default ${JSON.stringify(configs, null, 2)};\n`);
++console.log(`Cloudflare adapter preparation: ${configs.length} declarative adapter(s).`);
+--- a/src/browser.js
++++ b/src/browser.js
+@@ -1,3 +1,5 @@
++import { currentRuntime } from '../cf/context.js';
++const unavailable = () => { throw new Error('Cloudflare 免费版不支持服务器浏览器/VNC。请使用本地浏览器扩展导入 Cookie/Token；可继续使用普通接口刷新。'); };
+ const cdpBase = process.env.BROWSER_CDP_URL || 'http://127.0.0.1:9222';
+ 
+ async function cdpTarget(url) {
+@@ -57,6 +59,7 @@
+ }
+ 
+ export async function browserAvailable() {
++  if (currentRuntime()) return false;
+   try {
+     const response = await fetch(`${cdpBase}/json/version`, { signal: AbortSignal.timeout(3000) });
+     return response.ok;
+@@ -64,12 +67,14 @@
+ }
+ 
+ export async function openBrowserLogin(baseUrl) {
++  if (currentRuntime()) return unavailable();
+   const url = new URL(baseUrl).href;
+   await cdpTarget(url);
+   return { ok: true, url };
+ }
+ 
+ export async function refreshInBrowser(baseUrl, refreshPath) {
++  if (currentRuntime()) return unavailable();
+   const target = await cdpTarget(new URL('/', baseUrl).href);
+   const client = await connectCdp(target.webSocketDebuggerUrl);
+   try {
+--- a/src/gateway.js
++++ b/src/gateway.js
+@@ -1,4 +1,5 @@
+ import crypto from 'node:crypto';
++import { defer } from '../cf/context.js';
+ import { Readable } from 'node:stream';
+ import { decrypt, readStore, writeStore } from './store.js';
+ import { modelApiUrl, shouldPoll } from './runner.js';
+@@ -124,7 +125,7 @@
+             continue;
+           }
+           const auditResponse = response.clone();
+-          auditResponse.text().then(text => recordGatewayRun(account, 'ok', `HTTP ${response.status}`, { requestId, attempt: index + 1, latencyMs: Date.now() - started, statusCode: response.status, endpoint, ...extractUsage(text) })).catch(() => recordGatewayRun(account, 'ok', `HTTP ${response.status}`, { requestId, attempt: index + 1, latencyMs: Date.now() - started, statusCode: response.status, endpoint }));
++          defer(auditResponse.text().then(text => recordGatewayRun(account, 'ok', `HTTP ${response.status}`, { requestId, attempt: index + 1, latencyMs: Date.now() - started, statusCode: response.status, endpoint, ...extractUsage(text) })).catch(() => recordGatewayRun(account, 'ok', `HTTP ${response.status}`, { requestId, attempt: index + 1, latencyMs: Date.now() - started, statusCode: response.status, endpoint })));
+           return forward(response, res);
+         } catch (error) {
+           errors.push(`${account.name}: ${error.message}`);
+--- a/src/server.js
++++ b/src/server.js
+@@ -1,6 +1,6 @@
+ import express from 'express';
+ import crypto from 'node:crypto';
+-import net from 'node:net';
++import { currentRuntime } from '../cf/context.js';
+ import { encrypt, readStore, writeStore } from './store.js';
+ import { estimateAccountCalls, refreshModelCatalog, refreshModelPrice, runAccount, runAll, safeUrl, testModelConnection } from './runner.js';
+ import { installGateway } from './gateway.js';
+@@ -14,12 +14,11 @@
+ import { browserAvailable, openBrowserLogin } from './browser.js';
+ import { clearPriceAlerts, markPriceAlertsRead, priceAlertsView, scanPriceAlerts } from './price-alerts.js';
+ 
++export function createApp({ password = process.env.ADMIN_PASSWORD || 'admin', sessionSecret = process.env.APP_SECRET || 'development-only-secret', staticFiles = false } = {}) {
+ const app = express();
+-const port = Number(process.env.PORT || 8080);
+-const password = process.env.ADMIN_PASSWORD || 'admin';
+-const sessionSecret = process.env.APP_SECRET || 'development-only-secret';
++app.disable('x-powered-by');
+ app.use(express.json({ limit: '10mb' }));
+-app.use(express.static('public'));
++if (staticFiles) app.use(express.static('public'));
+ installGateway(app);
+ 
+ function cookies(req) { return Object.fromEntries((req.headers.cookie || '').split(';').filter(Boolean).map(x => x.trim().split('='))); }
+@@ -45,7 +44,7 @@
+   } catch (error) { res.status(400).json({ error: error.message }); }
+ });
+ app.get('/health', (_req, res) => res.json({ ok: true }));
+-app.get('/browser', auth, (_req, res) => res.redirect('/browser/vnc.html?path=browser/websockify&autoconnect=true&resize=scale'));
++app.get('/browser', auth, (_req, res) => currentRuntime() ? res.status(501).json({ error: 'Cloudflare 免费版不运行服务器浏览器，请使用原项目的本地浏览器扩展导入登录凭据。' }) : res.redirect('/browser/vnc.html?path=browser/websockify&autoconnect=true&resize=scale'));
+ app.use('/browser', auth, express.static(process.env.BROWSER_WEB_ROOT || '/usr/share/novnc'));
+ app.get('/api/public/invites', (_req, res) => {
+   const db = readStore();
+@@ -180,30 +179,5 @@
+ app.post('/api/accounts/:id/:action', auth, async (req, res) => { try { res.json(await runAccount(req.params.id, req.params.action)); } catch (e) { res.status(400).json({ error: e.message }); } });
+ app.post('/api/run-all/:action', auth, async (req, res) => { await runAll(req.params.action); res.json({ ok: true }); });
+ 
+-let lastCheckinDate = '';
+-setInterval(async () => {
+-  await runAll('poll');
+-  const now = new Date(); const hour = Number(process.env.AUTO_CHECKIN_HOUR ?? 8); const date = now.toLocaleDateString('sv-SE', { timeZone: process.env.TZ || 'Asia/Shanghai' });
+-  const localHour = Number(new Intl.DateTimeFormat('en', { hour: 'numeric', hour12: false, timeZone: process.env.TZ || 'Asia/Shanghai' }).format(now));
+-  if (localHour === hour && lastCheckinDate !== date) { lastCheckinDate = date; await runAll('checkin'); }
+-}, Math.max(1, Number(process.env.POLL_INTERVAL_MINUTES || 30)) * 60000).unref();
+-
+-setTimeout(() => scanPriceAlerts().catch(error => console.error('[price-alerts]', error.message)), 15000).unref();
+-setInterval(() => scanPriceAlerts().catch(error => console.error('[price-alerts]', error.message)), Math.max(5, Number(process.env.PRICE_SCAN_INTERVAL_MINUTES || 30)) * 60000).unref();
+-
+-const server = app.listen(port, '0.0.0.0', () => console.log(`Site Points Hub listening on ${port}`));
+-server.on('upgrade', (req, socket, head) => {
+-  if (!req.url?.startsWith('/browser/websockify')) return socket.destroy();
+-  if (!validSession(cookies(req).session, sessionSecret)) {
+-    socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+-    return;
+-  }
+-  const upstream = net.connect(6080, '127.0.0.1', () => {
+-    const headers = [];
+-    for (let index = 0; index < req.rawHeaders.length; index += 2) headers.push(`${req.rawHeaders[index]}: ${req.rawHeaders[index + 1]}`);
+-    upstream.write(`${req.method} /websockify HTTP/${req.httpVersion}\r\n${headers.join('\r\n')}\r\n\r\n`);
+-    if (head.length) upstream.write(head);
+-    socket.pipe(upstream).pipe(socket);
+-  });
+-  upstream.on('error', () => socket.destroy());
+-});
++return app;
++}
+--- a/src/store.js
++++ b/src/store.js
+@@ -1,21 +1,48 @@
+ import fs from 'node:fs';
+ import path from 'node:path';
+ import crypto from 'node:crypto';
++import { currentRuntime } from '../cf/context.js';
+ 
+ const dir = process.env.DATA_DIR || './data';
+ const file = path.join(dir, 'store.json');
+-const secret = process.env.APP_SECRET || 'development-only-secret';
+-const key = crypto.scryptSync(secret, 'site-points-hub', 32);
++let cachedSecret, cachedKey;
++function encryptionKey() {
++  const secret = currentRuntime()?.env.APP_SECRET || process.env.APP_SECRET || 'development-only-secret';
++  if (secret !== cachedSecret) { cachedKey = crypto.scryptSync(secret, 'site-points-hub', 32); cachedSecret = secret; }
++  return cachedKey;
++}
+ 
+ const blank = () => ({ accounts: [], runs: [], tags: [], pollTags: [], priceWatch: { initialized: false, leaders: {}, alerts: [] } });
+ 
+ export function readStore() {
++  const runtime = currentRuntime();
++  if (runtime) {
++    const rows = runtime.sql.exec('SELECT value FROM hub_state ORDER BY id').toArray();
++    return rows.length ? JSON.parse(rows.map(row => row.value).join('')) : blank();
++  }
+   fs.mkdirSync(dir, { recursive: true });
+   if (!fs.existsSync(file)) return blank();
+   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return blank(); }
+ }
+ 
+ export function writeStore(data) {
++  const runtime = currentRuntime();
++  if (runtime) {
++    // Chunk the original JSON store below SQLite DO's per-row size limit.
++    // Keep surrogate pairs together when SQLite encodes each chunk as UTF-8.
++    const json = JSON.stringify(data);
++    runtime.transactionSync(() => {
++      runtime.sql.exec('DELETE FROM hub_state');
++      for (let offset = 0, id = 1; offset < json.length; id++) {
++        let end = Math.min(offset + 65536, json.length);
++        const last = json.charCodeAt(end - 1);
++        if (end < json.length && last >= 0xd800 && last <= 0xdbff) end--;
++        runtime.sql.exec('INSERT INTO hub_state (id, value) VALUES (?, ?)', id, json.slice(offset, end));
++        offset = end;
++      }
++    });
++    return;
++  }
+   fs.mkdirSync(dir, { recursive: true });
+   const tmp = `${file}.tmp`;
+   fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+@@ -32,7 +59,7 @@
+ export function encrypt(value = '') {
+   if (!value) return '';
+   const iv = crypto.randomBytes(12);
+-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
++  const cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey(), iv);
+   const body = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+   return [iv, cipher.getAuthTag(), body].map(x => x.toString('base64url')).join('.');
+ }
+@@ -40,7 +67,7 @@
+ export function decrypt(value = '') {
+   if (!value) return '';
+   const [iv, tag, body] = value.split('.').map(x => Buffer.from(x, 'base64url'));
+-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
++  const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey(), iv);
+   decipher.setAuthTag(tag);
+   return Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8');
+ }
+--- /dev/null
++++ b/wrangler.jsonc
+@@ -0,0 +1,25 @@
++{
++  "$schema": "node_modules/wrangler/config-schema.json",
++  "name": "checkin-hub-free",
++  "main": "cf/worker.js",
++  "compatibility_date": "2026-12-05",
++  "compatibility_flags": ["nodejs_compat"],
++  "workers_dev": true,
++  "assets": {
++    "directory": "./public",
++    "binding": "ASSETS",
++    "run_worker_first": ["/api/*", "/v1/*", "/health", "/browser", "/browser/*"]
++  },
++  "durable_objects": {
++    "bindings": [{"name": "HUB", "class_name": "CheckinHub"}]
++  },
++  "migrations": [{"tag": "v1", "new_sqlite_classes": ["CheckinHub"]}],
++  "triggers": {"crons": ["*/30 * * * *"]},
++  "vars": {
++    "NODE_ENV": "production",
++    "TZ": "Asia/Shanghai",
++    "AUTO_CHECKIN_HOUR": "8",
++    "POLL_INTERVAL_MINUTES": "30",
++    "PRICE_SCAN_INTERVAL_MINUTES": "30"
++  }
++}
+--- /dev/null
++++ b/部署到Cloudflare.cmd
+@@ -0,0 +1,34 @@
++@echo off
++chcp 65001 >nul
++cd /d "%~dp0"
++where node >nul 2>nul
++if errorlevel 1 (
++  echo 请先安装 Node.js 24 LTS，然后重新打开这个文件。
++  pause
++  exit /b 1
++)
++call npm ci
++if errorlevel 1 goto failed
++call npx wrangler login
++if errorlevel 1 goto failed
++call npm run deploy
++if errorlevel 1 goto failed
++echo.
++echo 源码部署完成。接下来输入至少 12 位的管理员登录密码。
++call npx wrangler secret put ADMIN_PASSWORD
++if errorlevel 1 goto failed
++echo.
++echo 接下来输入已用密码管理器生成并保管的 APP_SECRET，至少 32 位。
++echo 若以前部署过且已有账号数据，必须沿用原来的 APP_SECRET。
++call npx wrangler secret put APP_SECRET
++if errorlevel 1 goto failed
++echo.
++echo 部署和 Secret 设置命令均已完成，请打开上面显示的 workers.dev 地址。
++echo 登录后先测试单个账号，再点亮轮询标签以启用自动任务。
++pause
++exit /b 0
++:failed
++echo.
++echo 上一步命令失败，未宣称部署完成。请保留错误内容并按 README 排查。
++pause
++exit /b 1
+--- /dev/null
++++ b/验证记录.md
+@@ -0,0 +1,37 @@
++# Cloudflare 适配验证记录
++
++- 版本：`1.0.0-cf.1`
++- 日期：2026-12-05；用户时区：Asia/Shanghai。
++- 来源：`fox988r/checkin-hub`，提交 `1c5f9549abadbf4e37caa527f75549d23f57b58e`。
++- 验证环境：Windows、Node.js 24.17.0、Wrangler 4.171.0、Miniflare 5.20261201.0-beta / workerd 1.20261201.1。
++
++## 已通过
++
++最终执行 `npm test`，命令退出码为 **0**。
++
++| 检查 | 结果 | 覆盖范围 |
++| --- | --- | --- |
++| 原项目测试 | 115 通过，0 失败 | 原适配器、会话、导入、网关、日志统计、价格、UI 源码约束等；原测试文件未修改 |
++| SQLite 存储测试 | 6 通过 | 原空库结构、AES-GCM、超过 2MiB 的中文/emoji 分块、失败事务回滚、旧分块清理、mutateStore |
++| workerd 运行时检查 | 32 通过 | 实际 Express → Node HTTP 兼容层 → SQLite DO；原登录与会话、账号增删、同网址多账号、余额、签到、New API 适配器、扩展导入与吊销、日志与统计 |
++| 定时任务与恢复 | 包含在 32 项中 | 同一 Cron 时间不重复入队，alarms 执行两个账号签到，队列清空，DO 被逐出后数据和调度标记恢复 |
++| 部署构建 | 通过 | `wrangler deploy --dry-run` 成功，资产、SQLite 迁移与 HUB 绑定被识别 |
++| 依赖审计 | 0 项已知漏洞 | 已修复首次安装时发现的 3 项传递依赖告警，保留 package-lock.json |
++
++完整最终测试与构建日志：`verification/build-and-tests.txt`。
++
++## 证据边界
++
++1. workerd 确实运行了适配后的项目，HTTP 与 DNS 的目标网站响应使用**本地测试夹具**。它验证运行链路与协议，不表示真实网站或真实账号已签到成功。
++2. 本次没有使用用户的 Cookie、网站 Token、账号密码或 Cloudflare API Token，没有登录用户 Cloudflare 执行部署。
++3. 没有验证 anyrouter.top、k40.shengqainbang.cn、ps.air-outer.com、xingchiapi.com 的实际登录态和风控策略。继续沿用上游的 New API、One API、自定义 JSON 与声明式适配器。
++4. 没有完成浏览器可视化验收，也没有产生可用的界面截图。原 `public/app.js`、`style.css`、`invites.html`、`invites.js` 保持字节一致；首页只修改平台与调度提示。
++5. 未测满 Cloudflare 免费日配额、长时间真实网关流量或大规模账号任务。免费配额、目标站风控和网络故障均会影响实际运行。
++6. 服务器 Chromium/VNC 是明确不提供的能力；本地扩展导入、手动 Cookie/Token、普通 HTTP 续期保留。
++
++## 来源核对与部署
++
++- `SOURCE-PROVENANCE.json` 列出保留和修改的原文件，并记录前端文件 SHA-256。
++- `cloudflare-port.patch` 展示相对于上述原提交的文本修改；部署直接使用本目录，无需自己应用补丁。
++- `UPSTREAM_README.md` 保留原说明。原 Docker 文件只作为上游参考，本包入口是 `wrangler.jsonc`。
++- 详细部署与 Secret 设置步骤见 `README.md`。

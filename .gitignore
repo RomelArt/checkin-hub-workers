@@ -1,0 +1,12 @@
+node_modules/
+.npm-cache/
+.env
+data/
+*.log
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.wrangler/
+.build/
+cf-tests/.state/
+.DS_Store

@@ -1,0 +1,4 @@
+ADMIN_PASSWORD=replace-with-a-long-admin-password
+APP_SECRET=replace-with-at-least-32-random-characters
+# Optional upstream gateway key; leave unset to disable access.
+# GATEWAY_API_KEY=replace-with-a-different-secret

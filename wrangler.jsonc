@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "checkin-hub-free",
+  "main": "cf/worker.js",
+  "compatibility_date": "2026-12-05",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/v1/*", "/health", "/browser", "/browser/*"]
+  },
+  "durable_objects": {
+    "bindings": [{"name": "HUB", "class_name": "CheckinHub"}]
+  },
+  "migrations": [{"tag": "v1", "new_sqlite_classes": ["CheckinHub"]}],
+  "triggers": {"crons": ["*/30 * * * *"]},
+  "vars": {
+    "NODE_ENV": "production",
+    "TZ": "Asia/Shanghai",
+    "AUTO_CHECKIN_HOUR": "8",
+    "POLL_INTERVAL_MINUTES": "30",
+    "PRICE_SCAN_INTERVAL_MINUTES": "30"
+  }
+}

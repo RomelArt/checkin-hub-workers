@@ -1,0 +1,31 @@
+{
+  "name": "checkin-hub-workers",
+  "version": "1.0.0-cf.1",
+  "private": true,
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fox988r/checkin-hub.git"
+  },
+  "scripts": {
+    "prepare:cf": "node scripts/prepare.mjs",
+    "start": "npm run dev",
+    "dev": "npm run prepare:cf && wrangler dev",
+    "build": "npm run prepare:cf && wrangler deploy --dry-run --outdir .build",
+    "deploy": "npm run prepare:cf && wrangler deploy",
+    "test:upstream": "node --test test/*.test.js",
+    "test:workers": "node cf-tests/runtime.mjs",
+    "test": "npm run test:upstream && npm run test:storage && npm run build && npm run test:workers",
+    "test:storage": "node cf-tests/storage.mjs"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  },
+  "devDependencies": {
+    "miniflare": "^5.20261201.0-beta",
+    "wrangler": "^4.171.0"
+  }
+}
