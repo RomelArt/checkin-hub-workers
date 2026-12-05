@@ -14,6 +14,14 @@ function callApi(method, ...args) {
   });
 }
 
+function withTimeout(promise, timeoutMs, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 async function loadSettings() {
   const stored = await callApi(chrome.storage.local.get.bind(chrome.storage.local), ['hubUrl', 'importToken']);
   $('#hubUrl').value = stored.hubUrl || '';
@@ -30,9 +38,14 @@ async function saveSettings() {
 
 // ---- 页面内探测：在目标站点上下文执行，同源 fetch 自动携带 Cookie（含 httpOnly），
 // Cookie 内容不会进入本扩展代码，也绝不打印到 console。 ----
-function probeInPage(hubOrigin) {
+function probeInPage(hubOrigin, limits = {}) {
   const NUMERIC = /^\d{1,20}$/;
   if (location.origin === hubOrigin) return { isHub: true, origin: location.origin };
+  const requestTimeoutMs = Math.max(1, Number(limits.requestTimeoutMs) || 4000);
+  const totalTimeoutMs = Math.max(1, Number(limits.totalTimeoutMs) || 18000);
+  const deadline = Date.now() + totalTimeoutMs;
+  const probeErrors = [];
+  let timedOut = false;
   const storageEntries = () => {
     const collect = store => {
       const entries = [];
@@ -69,15 +82,35 @@ function probeInPage(hubOrigin) {
     return found.slice(0, 5);
   };
   const getJSON = async (path, headers = {}) => {
-    try {
-      const response = await fetch(path, { headers, credentials: 'include' });
-      const text = await response.text();
-      let data = null;
-      try { data = JSON.parse(text); } catch {}
-      return { status: response.status, data };
-    } catch (error) {
-      return { status: 0, error: String((error && error.message) || error) };
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      timedOut = true;
+      return { status: 0, data: null, error: '整站扫描达到时间上限' };
     }
+    const controller = new AbortController();
+    let timer;
+    try {
+      const request = (async () => {
+        const response = await fetch(path, { method: 'GET', headers, credentials: 'include', signal: controller.signal });
+        const text = await response.text();
+        try { return { status: response.status, data: JSON.parse(text) }; }
+        catch { return { status: response.status, data: null, error: `接口返回网页或非 JSON 内容（HTTP ${response.status}）` }; }
+      })();
+      const timeout = new Promise(resolve => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          resolve({ status: 0, data: null, error: '接口请求超时' });
+          controller.abort();
+        }, Math.min(requestTimeoutMs, remaining));
+      });
+      const result = await Promise.race([request, timeout]);
+      if (result.error) probeErrors.push(`${path}：${result.error}`);
+      return result;
+    } catch (error) {
+      const message = String((error && error.message) || error);
+      probeErrors.push(`${path}：${message}`);
+      return { status: 0, data: null, error: message };
+    } finally { clearTimeout(timer); }
   };
   const discoverInPage = async getJSON => {
     const paths = ['/api/user', '/api/user/self', '/api/me', '/api/profile', '/api/account', '/api/points', '/api/balance', '/api/user/points', '/api/user/balance', '/api/checkin/status', '/api/signin/status', '/api/checkin', '/api/user/checkin'];
@@ -95,15 +128,20 @@ function probeInPage(hubOrigin) {
     };
     const matches = (keys, hints) => hints.some(hint => keys.has(hint));
     const out = { possibleUserEndpoints: [], possibleBalanceEndpoints: [], possibleCheckinEndpoints: [], notes: ['仅只读 GET 探测，未执行任何写请求'] };
-    for (const path of paths) {
-      const result = await getJSON(path);
-      if (result.status !== 200 || !result.data || typeof result.data !== 'object') continue;
-      const keys = collectKeys(result.data);
-      const entry = { path };
-      if (matches(keys, balanceHints)) out.possibleBalanceEndpoints.push(entry);
-      else if (matches(keys, checkinHints)) out.possibleCheckinEndpoints.push(entry);
-      else if (matches(keys, userHints)) out.possibleUserEndpoints.push(entry);
-    }
+    const queue = [...paths];
+    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, async () => {
+      while (queue.length && Date.now() < deadline) {
+        const path = queue.shift();
+        const result = await getJSON(path);
+        if (result.status !== 200 || !result.data || typeof result.data !== 'object') continue;
+        const keys = collectKeys(result.data);
+        const entry = { path };
+        if (matches(keys, balanceHints)) out.possibleBalanceEndpoints.push(entry);
+        else if (matches(keys, checkinHints)) out.possibleCheckinEndpoints.push(entry);
+        else if (matches(keys, userHints)) out.possibleUserEndpoints.push(entry);
+      }
+    }));
+    if (queue.length) timedOut = true;
     return out;
   };
   return (async () => {
@@ -134,23 +172,29 @@ function probeInPage(hubOrigin) {
       status, self, checkin,
       userId: candidates[0] || '',
       candidates,
-      discovery
+      discovery,
+      timedOut,
+      errors: probeErrors.slice(0, 8)
     };
   })();
 }
 
-async function probeTab(tab) {
-  const settings = await currentSettings();
+async function probeTab(tab, hubUrl) {
   try {
-    const [injection] = await callApi(chrome.scripting.executeScript.bind(chrome.scripting), {
+    const [injection] = await withTimeout(callApi(chrome.scripting.executeScript.bind(chrome.scripting), {
       target: { tabId: tab.tabId ?? tab.id },
       func: probeInPage,
-      args: [settings.hubUrl ? new URL(settings.hubUrl).origin : '']
-    });
+      args: [hubUrl ? new URL(hubUrl).origin : '']
+    }), 20000, '扫描超时（20 秒）：页面通信未结束，请先刷新目标网页并确认已登录后重试');
     const probe = injection?.result ?? injection;
     if (!probe) return { origin: tab.origin, error: '无法读取页面（可能被浏览器限制）', status: 'error' };
     if (probe.isHub) return null;
-    return { ...detectSite(probe), candidates: probe.candidates || [] };
+    const site = { ...detectSite(probe), candidates: probe.candidates || [] };
+    if (site.status === 'unsupported' && (probe.timedOut || probe.errors?.length)) {
+      site.status = 'error';
+      site.error = probe.timedOut ? '扫描超时：站点接口未及时响应，请刷新网页后重试' : probe.errors[0];
+    }
+    return site;
   } catch (error) {
     return { origin: tab.origin, panelType: 'unsupported', status: 'error', error: `页面探测失败：${error.message}`, loggedIn: false, importable: false, userId: '', balance: null, checkinSupported: null, name: tab.origin };
   }
@@ -160,14 +204,19 @@ async function scan(targets) {
   const results = [];
   let active = 0;
   const queue = [...targets];
+  const hubUrl = settings.hubUrl;
   await Promise.all(Array.from({ length: Math.min(4, queue.length) }, async () => {
     while (queue.length) {
       const target = queue.shift();
       active += 1;
-      $('#scanStatus').textContent = `正在扫描（并发 ${active}，剩余 ${queue.length}）：${target.origin}`;
-      const site = await probeTab(target);
+      $('#scanStatus').textContent = `正在扫描（并发 ${active}，等待 ${queue.length}，已完成 ${results.length}/${targets.length}；单站最多 20 秒）：${target.origin}`;
+      const site = await probeTab(target, hubUrl);
       active -= 1;
-      if (site) results.push(site);
+      if (site) {
+        results.push(site);
+        scanResults.set(site.origin, site);
+        renderResults();
+      }
     }
   }));
   return results;
@@ -219,7 +268,7 @@ function selectedSites() {
 
 function refreshImportButton() {
   const settingsReady = settings.hubUrl && settings.importToken;
-  $('#importBtn').disabled = !(selectedSites().length && settingsReady);
+  $('#importBtn').disabled = scanBusy || !(selectedSites().length && settingsReady);
   if (!settingsReady) $('#importStatus').textContent = '请先在「积分台连接设置」里填写地址与导入 Token。';
 }
 
@@ -269,17 +318,25 @@ async function importSelected() {
   renderResults();
 }
 
+let scanBusy = false;
+
 async function runScan(kind) {
+  if (scanBusy) return;
   $('#importStatus').textContent = '';
   scanResults.clear();
   if (!settings.hubUrl) { renderResults(); $('#scanStatus').textContent = '请先填写积分台地址。'; return; }
+  scanBusy = true;
+  $('#scanCurrent').disabled = true;
+  $('#scanAll').disabled = true;
+  renderResults();
+  try {
   $('#scanStatus').textContent = '正在读取标签页…';
   let tabs;
   if (kind === 'current') {
-    const [active] = await callApi(chrome.tabs.query.bind(chrome.tabs), { active: true, currentWindow: true });
+    const [active] = await withTimeout(callApi(chrome.tabs.query.bind(chrome.tabs), { active: true, currentWindow: true }), 5000, '读取当前标签页超时，请重新打开扩展后重试');
     tabs = active ? [active] : [];
   } else {
-    tabs = await callApi(chrome.tabs.query.bind(chrome.tabs), {});
+    tabs = await withTimeout(callApi(chrome.tabs.query.bind(chrome.tabs), {}), 5000, '读取标签页列表超时，请重新打开扩展后重试');
   }
   const { targets } = dedupeOrigins(tabs, settings.hubUrl);
   if (!targets.length) { $('#scanStatus').textContent = '没有可扫描的 http/https 标签页。'; renderResults(); return; }
@@ -287,8 +344,16 @@ async function runScan(kind) {
   const sites = await scan(targets);
   for (const site of sites) scanResults.set(site.origin, site);
   const okCount = sites.filter(site => site.status === 'ok').length;
-  $('#scanStatus').textContent = `扫描完成：${sites.length} 个站点，${okCount} 个已登录可用。`;
-  renderResults();
+  const errorCount = sites.filter(site => site.status === 'error').length;
+  $('#scanStatus').textContent = `扫描完成：${sites.length} 个站点，${okCount} 个已登录可用${errorCount ? `，${errorCount} 个探测失败（见下方原因）` : ''}。`;
+  } catch (error) {
+    $('#scanStatus').textContent = `扫描失败：${error.message}`;
+  } finally {
+    scanBusy = false;
+    $('#scanCurrent').disabled = false;
+    $('#scanAll').disabled = false;
+    renderResults();
+  }
 }
 
 $('#saveSettings').onclick = async () => {
