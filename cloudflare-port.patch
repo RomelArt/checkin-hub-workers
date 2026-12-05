@@ -20,7 +20,7 @@
  .DS_Store
 --- a/README.md
 +++ b/README.md
-@@ -1,152 +1,190 @@
+@@ -1,152 +1,191 @@
 -# Checkin Hub
 +# Checkin Hub · Cloudflare 免费版适配
  
@@ -35,13 +35,14 @@
 +- 不包含此前独立实现的 APIHub 程序、页面、存储或管理 Token 方案。
  
 ----
-+## 本次更新：1.0.1-cf.1 / 扩展 1.0.3
++## 本次更新：1.0.1-cf.1 / 扩展 1.0.4
  
 -## 为什么做这个
++- 1.0.4 增加自动识别失败后的「网页登录 Authorization」密码输入与单独验证，详见 browser-extension/README.md；真实 AnyRouter 的自动识别与云端签到仍需账号验证。
 +- 扩展支持网页保存的 `user.token`、`user.access_token` 与独立登录 access token；先验证账号接口，再将有效凭据导入。
 +- 服务端验证、加密保存、余额查询与签到支持 Cookie / Bearer，并兼容历史 Cookie 账号。
 +- 精确匹配 `anyrouter.top` 使用 `/api/user/sign_in`；其他 New API 站点保持 `/api/user/checkin`，不尝试第二次 POST 回退。
-+- 需要同时更新云端程序和扩展。`/health` 的 `version` 应为 `1.0.1-cf.1`；本地扩展需在扩展管理页重新加载至 `1.0.3`。
++- 需要同时更新云端程序和扩展。`/health` 的 `version` 应为 `1.0.1-cf.1`；本地扩展需在扩展管理页重新加载至 `1.0.4`。
 +- access token 过期后需重新登录并导入；站点返回验证网页仍可能阻止云端查询或签到。
  
 -每天手动打开一堆中转站签到很烦，而且经常忘记哪个站还有余额、哪个站签到失败了。
@@ -572,11 +573,11 @@
  
  把浏览器里**已经登录**的 New API / One API 站点一键扫描并导入自建积分台，免去手工复制 Cookie、用户 ID 和接口地址。
 +
-+当前扩展版本：**1.0.3**。新增网页登录 Bearer Token 识别和导入；先使用 Cookie，失败后只尝试已知登录存储字段，并验证 `/api/user/self`。AnyRouter 的只读签到探测使用 `/api/user/sign_in`。配套服务端需更新至 `1.0.1-cf.1`。修正把接口 401/403 直接等同于网页登录过期的提示；显示接口具体原因，区分用户 ID 问题与 HTML 网页响应，并修正 HTTP 200 业务失败时的候选 ID 重试。1.0.1 的扫描卡死修复和超时保护继续保留：单次请求约 4 秒、页面探测约 18 秒、页面通信约 20 秒；未识别站点的额外只读探测最多并发 3 个，结果逐条显示。
++当前扩展版本：**1.0.4**。新增自动识别失败后的网页登录 Authorization 密码输入与只读验证；显示不含凭据的认证尝试计数，并在标题显示版本号。新增网页登录 Bearer Token 识别和导入；先使用 Cookie，失败后只尝试已知登录存储字段，并验证 `/api/user/self`。AnyRouter 的只读签到探测使用 `/api/user/sign_in`。配套服务端需更新至 `1.0.1-cf.1`。修正把接口 401/403 直接等同于网页登录过期的提示；显示接口具体原因，区分用户 ID 问题与 HTML 网页响应，并修正 HTTP 200 业务失败时的候选 ID 重试。1.0.1 的扫描卡死修复和超时保护继续保留：单次请求约 4 秒、页面探测约 18 秒、页面通信约 20 秒；未识别站点的额外只读探测最多并发 3 个，结果逐条显示。
  
  ## 安装
  
-@@ -23,12 +25,31 @@
+@@ -23,12 +25,43 @@
     - **扫描当前站点**：只探测当前活动标签页；
     - **扫描所有已打开标签页**：去重后探测所有 http/https 标签页。
  4. 勾选要收编的站点（缺用户 ID 的可以当场补填），点击「加入积分台」。
@@ -585,7 +586,7 @@
 +
 +## 从旧版更新
 +
-+1. 如果加载的就是本项目本地 `browser-extension` 目录，更新目录文件后，在 `edge://extensions` 或 `chrome://extensions` 找到「站点积分台 · 收编助手」，点击该扩展卡片的「重新加载」按钮，核对版本为 **1.0.3**。
++1. 如果加载的就是本项目本地 `browser-extension` 目录，更新目录文件后，在 `edge://extensions` 或 `chrome://extensions` 找到「站点积分台 · 收编助手」，点击该扩展卡片的「重新加载」按钮，核对版本为 **1.0.4**。
 +2. 若加载的是自己另外解压的副本，先用新版扩展文件替换该目录，再重新加载；扩展不会自动从 GitHub 下载更新。
 +3. 刷新目标站点网页，确认已登录，再打开扩展点击「扫描当前站点」。等待扫描期间保持扩展小窗口打开。
 +4. 在浏览器正常响应的情况下，单站约 20 秒内应得到结果或明确错误；如果显示超时，按提示检查目标网页或网络，不需要一直等待。
@@ -600,6 +601,18 @@
 +- 若显示「接口返回网页」，说明账号接口返回的是 HTML，本次无法确认登录状态。先在目标网站正常完成登录或访问验证；这与模型 API Key 无关。
 +- HTTP 200 携带 `success: false` 不会再被当作已认证用户；验证网页也不会再被当作确认支持签到的依据。
 +- 这些修复改善识别、诊断和录入，不保证能通过 AnyRouter 的站点防护。扫描在本地成功，也不等于 Cloudflare 上的导入验证与签到一定成功。
++
++## AnyRouter 仍返回 invalid access token 时
++
++1. 在 AnyRouter 网页按 F12，打开「网络」，刷新页面后选择网页自己的 `self` 请求。
++2. 在「请求标头」中复制 `Authorization` 的完整值（通常以 `Bearer ` 开头），不要复制其他请求头。
++3. 打开扩展并扫描当前站点。在结果的「网页登录 Authorization」密码框粘贴该值，用户 ID 与同一请求的 `New-Api-User` 一致。
++4. 点击「验证网页登录」。只发送 GET 到该站点，验证成功后才允许按 Bearer 导入；此步骤不会发送给积分台。
++5. 显示「已登录」后，再点击「加入积分台」。积分台再次验证并加密保存凭据。
++
++Authorization 不需要发送到聊天。输入在开始验证时清空，失败时不保留令牌；成功后仅留在当前弹窗内存，关闭弹窗后需重新扫描或填写。若仍为 401，记录认证尝试计数和错误文字即可。
++
++1.0.4 提供直接使用网页登录凭据的验证入口；尚未确认 AnyRouter 现行前端的自动令牌存储格式，也未验证真实 AnyRouter 导入或签到成功。
  
  ## 隐私边界
  
@@ -682,10 +695,46 @@
    "manifest_version": 3,
    "name": "站点积分台 · 收编助手",
 -  "version": "1.0.0",
-+  "version": "1.0.3",
++  "version": "1.0.4",
    "description": "把浏览器里已登录的 New API / One API 站点一键扫描并导入自建积分台。只在你主动点击时扫描当前打开的标签页，不读取浏览历史。",
    "permissions": ["tabs", "cookies", "scripting", "storage"],
    "host_permissions": ["http://*/*", "https://*/*"],
+--- a/browser-extension/popup.css
++++ b/browser-extension/popup.css
+@@ -12,16 +12,20 @@
+ #actions button{flex:1}
+ .hint{color:#9a7183;font-size:11px;margin:4px 0 0;word-break:break-all}
+ .site{margin:8px 0;padding:9px 11px;border:1px solid #f0d4e0;border-radius:11px;background:#fff}
+-.site .head{display:flex;gap:7px;align-items:baseline}
++.site .head{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
++.site .head .pick{width:auto;margin:0;flex:none}
+ .site .name{font-weight:750;color:#6f3d55;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .site .origin{color:#9a7183;font-size:11px}
+ .site .desc{margin:4px 0 0;font-size:12px;color:#5b4450}
+ .site .error{color:#c2506e}
+ .site .uid-row{display:flex;gap:6px;margin-top:6px;align-items:center;font-size:12px;color:#8a6a78}
+ .site .uid-row input{width:120px}
++.site>label{display:block;margin-top:7px;font-size:12px}
++.verify-auth{margin-top:6px}
++#extensionVersion{color:#9a7183;font-size:11px;font-weight:500}
+ footer{margin-top:10px}
+ #results{max-height:320px;overflow:auto}
+-.badge{display:inline-block;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:750;margin-left:6px}
++.badge{display:inline-block;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:750;margin-left:6px;white-space:nowrap}
+ .badge.ok{background:#e8f7ef;color:#3d8b66}
+ .badge.warn{background:#fff3d6;color:#a07a1f}
+ .badge.bad{background:#ffe6ec;color:#c2506e}
+--- a/browser-extension/popup.html
++++ b/browser-extension/popup.html
+@@ -5,7 +5,7 @@
+   <link rel="stylesheet" href="popup.css">
+ </head>
+ <body>
+-  <h1>站点积分台 · 收编助手</h1>
++  <h1>站点积分台 · 收编助手 <small id="extensionVersion"></small></h1>
+   <details id="settingsBox">
+     <summary>积分台连接设置</summary>
+     <label>积分台地址<input id="hubUrl" type="url" placeholder="https://your-hub.zeabur.app"></label>
 --- a/browser-extension/popup.js
 +++ b/browser-extension/popup.js
 @@ -14,6 +14,14 @@
@@ -703,7 +752,7 @@
  async function loadSettings() {
    const stored = await callApi(chrome.storage.local.get.bind(chrome.storage.local), ['hubUrl', 'importToken']);
    $('#hubUrl').value = stored.hubUrl || '';
-@@ -28,11 +36,16 @@
+@@ -28,11 +36,22 @@
    return { hubUrl, importToken };
  }
  
@@ -715,15 +764,21 @@
 +function probeInPage(hubOrigin, limits = {}) {
    const NUMERIC = /^\d{1,20}$/;
    if (location.origin === hubOrigin) return { isHub: true, origin: location.origin };
++  if (limits.expectedOrigin && location.origin !== limits.expectedOrigin) return { origin: location.origin, originMismatch: true };
++  const manualAuthorization = String(limits.authorization || '').trim().replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '').trim();
++  if (manualAuthorization && (manualAuthorization.length > 8192 || !/^[A-Za-z0-9._~+\/-]+=*$/.test(manualAuthorization))) {
++    return { origin: location.origin, inputError: 'Authorization 格式不正确，请只复制请求标头中这一项的完整值（Bearer …）' };
++  }
 +  const requestTimeoutMs = Math.max(1, Number(limits.requestTimeoutMs) || 4000);
 +  const totalTimeoutMs = Math.max(1, Number(limits.totalTimeoutMs) || 18000);
 +  const deadline = Date.now() + totalTimeoutMs;
 +  const probeErrors = [];
++  const authDiagnostics = { storedTokens: 0, cookieAttempts: 0, bearerAttempts: 0, manual: Boolean(manualAuthorization) };
 +  let timedOut = false;
    const storageEntries = () => {
      const collect = store => {
        const entries = [];
-@@ -68,16 +81,66 @@
+@@ -68,16 +87,66 @@
      scan(entries?.sessionStorage);
      return found.slice(0, 5);
    };
@@ -797,7 +852,7 @@
    };
    const discoverInPage = async getJSON => {
      const paths = ['/api/user', '/api/user/self', '/api/me', '/api/profile', '/api/account', '/api/points', '/api/balance', '/api/user/points', '/api/user/balance', '/api/checkin/status', '/api/signin/status', '/api/checkin', '/api/user/checkin'];
-@@ -95,35 +158,58 @@
+@@ -95,62 +164,103 @@
      };
      const matches = (keys, hints) => hints.some(hint => keys.has(hint));
      const out = { possibleUserEndpoints: [], possibleBalanceEndpoints: [], possibleCheckinEndpoints: [], notes: ['仅只读 GET 探测，未执行任何写请求'] };
@@ -844,6 +899,7 @@
 +    const candidates = candidatesFromStorage(entries);
 +    if (NUMERIC.test(String(limits.userId || ''))) candidates.unshift(String(limits.userId));
 +    const tokens = tokensFromStorage(entries);
++    authDiagnostics.storedTokens = tokens.length;
 +    let self;
 +    let authType = 'cookie';
 +    let authCredential = '';
@@ -852,9 +908,10 @@
 +      && result.data?.data && typeof result.data.data === 'object'
 +      && ['id', 'quota', 'username'].some(key => result.data.data[key] !== undefined);
 +    probeAuth: for (const candidate of candidates.length ? [...candidates] : ['']) {
-+      for (const token of ['', ...tokens]) {
++      for (const token of manualAuthorization ? [manualAuthorization] : ['', ...tokens]) {
 +        if (Date.now() >= deadline) break;
 +        const headers = { ...(candidate ? { 'new-api-user': candidate } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) };
++        if (token) authDiagnostics.bearerAttempts++; else authDiagnostics.cookieAttempts++;
 +        self = await getJSON('/api/user/self', headers);
 +        if (hasUser(self)) {
 +          const verifiedId = NUMERIC.test(String(self.data.data.id ?? '')) ? String(self.data.data.id) : candidate;
@@ -878,25 +935,33 @@
      let discovery = null;
      if (!looksPanel && !looksUser) {
        discovery = await discoverInPage(getJSON);
-@@ -131,26 +217,32 @@
+     }
++    // 失败响应可能回显请求值；返回前隐藏所有已尝试令牌。
++    const secrets = [manualAuthorization, ...tokens].filter(Boolean);
++    const sanitize = value => {
++      if (typeof value === 'string') return secrets.reduce((text, token) => text.split(token).join('[已隐藏]'), value);
++      if (Array.isArray(value)) return value.map(sanitize);
++      if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitize(item)]));
++      return value;
++    };
      return {
        origin: location.origin,
        title: String(document.title || '').slice(0, 80),
 -      status, self, checkin,
-+      status, self, checkin, authType, authCredential,
++      status, self: sanitize(self), checkin: sanitize(checkin), authType, authCredential, authDiagnostics,
        userId: candidates[0] || '',
        candidates,
 -      discovery
 +      discovery,
 +      timedOut,
-+      errors: probeErrors.slice(0, 8)
++      errors: sanitize(probeErrors.slice(0, 8))
      };
    })();
  }
  
 -async function probeTab(tab) {
 -  const settings = await currentSettings();
-+async function probeTab(tab, hubUrl, userId = '') {
++async function probeTab(tab, hubUrl, userId = '', authorization = '') {
    try {
 -    const [injection] = await callApi(chrome.scripting.executeScript.bind(chrome.scripting), {
 +    const [injection] = await withTimeout(callApi(chrome.scripting.executeScript.bind(chrome.scripting), {
@@ -904,13 +969,15 @@
        func: probeInPage,
 -      args: [settings.hubUrl ? new URL(settings.hubUrl).origin : '']
 -    });
-+      args: [hubUrl ? new URL(hubUrl).origin : '', { userId }]
++      args: [hubUrl ? new URL(hubUrl).origin : '', { userId, authorization, expectedOrigin: tab.origin }]
 +    }), 20000, '扫描超时（20 秒）：页面通信未结束，请先刷新目标网页并确认已登录后重试');
      const probe = injection?.result ?? injection;
      if (!probe) return { origin: tab.origin, error: '无法读取页面（可能被浏览器限制）', status: 'error' };
      if (probe.isHub) return null;
 -    return { ...detectSite(probe), candidates: probe.candidates || [] };
-+    const site = { ...detectSite(probe), tabId: tab.tabId ?? tab.id, candidates: probe.candidates || [], authType: probe.authType === 'bearer' ? 'bearer' : 'cookie', authCredential: probe.authType === 'bearer' ? probe.authCredential || '' : '' };
++    if (probe.originMismatch) throw new Error('目标标签页已切换站点，请重新扫描；未发送登录凭据');
++    if (probe.inputError) throw new Error(probe.inputError);
++    const site = { ...detectSite(probe), tabId: tab.tabId ?? tab.id, candidates: probe.candidates || [], authType: probe.authType === 'bearer' ? 'bearer' : 'cookie', authCredential: probe.authType === 'bearer' ? probe.authCredential || '' : '', authDiagnostics: probe.authDiagnostics || null };
 +    if (site.status === 'unsupported' && (probe.timedOut || probe.errors?.length)) {
 +      site.status = 'error';
 +      site.error = probe.timedOut ? '扫描超时：站点接口未及时响应，请刷新网页后重试' : probe.errors[0];
@@ -919,7 +986,7 @@
    } catch (error) {
      return { origin: tab.origin, panelType: 'unsupported', status: 'error', error: `页面探测失败：${error.message}`, loggedIn: false, importable: false, userId: '', balance: null, checkinSupported: null, name: tab.origin };
    }
-@@ -160,14 +252,19 @@
+@@ -160,14 +270,19 @@
    const results = [];
    let active = 0;
    const queue = [...targets];
@@ -942,7 +1009,7 @@
      }
    }));
    return results;
-@@ -179,8 +276,9 @@
+@@ -179,8 +294,9 @@
  
  function badge(site) {
    if (site.status === 'ok') return '<span class="badge ok">✅ 已登录</span>';
@@ -954,7 +1021,7 @@
    if (site.status === 'unknown-site') return '<span class="badge warn">⚠️ Unknown Site</span>';
    if (site.status === 'error') return '<span class="badge bad">⚠️ 探测失败</span>';
    return '<span class="badge mute">— 非支持站点</span>';
-@@ -191,14 +289,14 @@
+@@ -191,14 +307,15 @@
    $('#results').innerHTML = items.map((site, index) => `
      <div class="site" data-origin="${site.origin}">
        <div class="head">
@@ -967,12 +1034,13 @@
        <p class="desc">${escapeHtml(describeSite(site))}</p>
 -      ${site.status === 'missing-user-id' ? `<div class="uid-row">用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.candidates?.[0] || '')}" placeholder="填数字 ID"></div>` : ''}
 -      ${site.error && site.status !== 'missing-user-id' ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
-+      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">可从目标站点 self 请求的 New-Api-User 核对；补填后由积分台验证，通过才保存。</p>` : ''}
++      ${site.authDiagnostics ? `<p class="hint">认证探测：Cookie ${Number(site.authDiagnostics.cookieAttempts) || 0} 次 · 找到登录令牌 ${Number(site.authDiagnostics.storedTokens) || 0} 个 · Bearer ${Number(site.authDiagnostics.bearerAttempts) || 0} 次</p>` : ''}
++      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">以目标网页 self 请求的 New-Api-User 为准。自动识别失败时，可在下面填写同一请求的 Authorization，再点验证。</p><label>网页登录 Authorization（可选）<input class="authorization-input" data-origin="${site.origin}" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer …；只填在此处，无需发到聊天"></label><button class="verify-auth" data-origin="${site.origin}" ${authBusy || scanBusy ? 'disabled' : ''}>验证网页登录</button><p class="hint">仅向当前站点验证，验证成功后再由你点击「加入积分台」。不会保存到扩展设置。</p>` : ''}
 +      ${site.error ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
      </div>`).join('') || '<p class="hint">还没有扫描结果。</p>';
    document.querySelectorAll('.uid-input').forEach(input => {
      input.oninput = () => {
-@@ -209,17 +307,25 @@
+@@ -209,17 +326,65 @@
        refreshImportButton();
      };
    });
@@ -986,9 +1054,49 @@
 +      refreshImportButton();
 +    };
 +  });
++  document.querySelectorAll('.verify-auth').forEach(button => {
++    button.onclick = () => {
++      const site = scanResults.get(button.dataset.origin);
++      const input = [...document.querySelectorAll('.authorization-input')].find(item => item.dataset.origin === button.dataset.origin);
++      const authorization = input?.value || '';
++      if (input) input.value = '';
++      return verifySiteAuthorization(site, authorization);
++    };
++  });
    refreshImportButton();
  }
  
++let authBusy = false;
++
++async function verifySiteAuthorization(site, authorization = '') {
++  if (!site || authBusy || scanBusy) return;
++  const origin = site.origin;
++  authBusy = true;
++  $('#scanCurrent').disabled = true;
++  $('#scanAll').disabled = true;
++  $('#importStatus').textContent = '正在验证网页登录（只读）…';
++  renderResults();
++  try {
++    const result = await probeTab(site, settings.hubUrl, site.userId, authorization);
++    if (!result || result.origin !== origin) throw new Error('目标标签页已切换，请重新扫描');
++    if (result.status === 'error') {
++      site.error = result.error;
++    } else scanResults.set(origin, result);
++    $('#importStatus').textContent = result.loggedIn ? '网页登录验证通过，请勾选后点击「加入积分台」。' : '网页登录验证未通过，请查看下方原因；凭据未导入。';
++  } catch (error) {
++    site.error = error.message;
++    $('#importStatus').textContent = '网页登录验证未完成；凭据未导入。';
++  } finally {
++    authorization = '';
++    authBusy = false;
++    $('#scanCurrent').disabled = false;
++    $('#scanAll').disabled = false;
++    const current = [...scanResults.values()];
++    $('#scanStatus').textContent = `当前结果：${current.length} 个站点，${current.filter(item => item.loggedIn).length} 个已登录可用。`;
++    renderResults();
++  }
++}
++
  function selectedSites() {
 -  return [...document.querySelectorAll('.pick:checked')].map(box => scanResults.get(box.dataset.origin)).filter(Boolean);
 +  return [...document.querySelectorAll('.pick:checked')].map(box => scanResults.get(box.dataset.origin)).filter(site => site?.importable);
@@ -997,11 +1105,11 @@
  function refreshImportButton() {
    const settingsReady = settings.hubUrl && settings.importToken;
 -  $('#importBtn').disabled = !(selectedSites().length && settingsReady);
-+  $('#importBtn').disabled = scanBusy || !(selectedSites().length && settingsReady);
++  $('#importBtn').disabled = scanBusy || authBusy || !(selectedSites().length && settingsReady);
    if (!settingsReady) $('#importStatus').textContent = '请先在「积分台连接设置」里填写地址与导入 Token。';
  }
  
-@@ -228,12 +334,17 @@
+@@ -228,15 +393,21 @@
  }
  
  async function hubFetch(path, options = {}) {
@@ -1025,7 +1133,11 @@
  }
  
  async function importSelected() {
-@@ -249,12 +360,22 @@
++  if (authBusy || scanBusy) return;
+   const sites = selectedSites();
+   $('#importBtn').disabled = true;
+   for (const site of sites) {
+@@ -249,12 +420,22 @@
          $('#importStatus').textContent = `已跳过 ${origin}`;
          continue;
        }
@@ -1052,14 +1164,14 @@
        });
        if (response.status !== 200) throw new Error(response.data.error || `导入失败 HTTP ${response.status}`);
        const label = response.data.result === 'created' ? '已加入' : '已更新登录态';
-@@ -269,17 +390,25 @@
+@@ -269,17 +450,25 @@
    renderResults();
  }
  
 +let scanBusy = false;
 +
  async function runScan(kind) {
-+  if (scanBusy) return;
++  if (scanBusy || authBusy) return;
    $('#importStatus').textContent = '';
    scanResults.clear();
    if (!settings.hubUrl) { renderResults(); $('#scanStatus').textContent = '请先填写积分台地址。'; return; }
@@ -1080,7 +1192,7 @@
    }
    const { targets } = dedupeOrigins(tabs, settings.hubUrl);
    if (!targets.length) { $('#scanStatus').textContent = '没有可扫描的 http/https 标签页。'; renderResults(); return; }
-@@ -287,8 +416,16 @@
+@@ -287,8 +476,16 @@
    const sites = await scan(targets);
    for (const site of sites) scanResults.set(site.origin, site);
    const okCount = sites.filter(site => site.status === 'ok').length;
@@ -1099,6 +1211,14 @@
  }
  
  $('#saveSettings').onclick = async () => {
+@@ -301,6 +498,7 @@
+ $('#importBtn').onclick = importSelected;
+ 
+ (async () => {
++  $('#extensionVersion').textContent = `v${chrome.runtime.getManifest?.().version || '1.0.4'}`;
+   settings = await loadSettings();
+   if (settings.hubUrl) $('#settingsHint').textContent = `已保存：${settings.hubUrl}`;
+   renderResults();
 --- /dev/null
 +++ b/cf-tests/runtime.mjs
 @@ -0,0 +1,162 @@
@@ -4483,7 +4603,7 @@
 +});
 --- /dev/null
 +++ b/test/extensionScan.test.js
-@@ -0,0 +1,439 @@
+@@ -0,0 +1,594 @@
 +import test from 'node:test';
 +import assert from 'node:assert/strict';
 +import fs from 'node:fs';
@@ -4517,7 +4637,7 @@
 +    return nodes.get(selector);
 +  };
 +  const calls = { tabs: 0, injections: 0, cookies: 0, stored: [] };
-+  const controls = { ids: [], picks: [] };
++  const controls = { ids: [], picks: [], authorizations: [], verify: [] };
 +  const querySelectorAll = selector => {
 +    const html = node('#results').innerHTML;
 +    if (selector === '.uid-input') {
@@ -4529,6 +4649,14 @@
 +      return controls.picks;
 +    }
 +    if (selector === '.pick:checked') return controls.picks.filter(box => box.checked);
++    if (selector === '.authorization-input') {
++      controls.authorizations = [...html.matchAll(/class="authorization-input" data-origin="([^"]+)"/g)].map(match => ({ dataset: { origin: match[1] }, value: '' }));
++      return controls.authorizations;
++    }
++    if (selector === '.verify-auth') {
++      controls.verify = [...html.matchAll(/class="verify-auth" data-origin="([^"]+)"/g)].map(match => ({ dataset: { origin: match[1] } }));
++      return controls.verify;
++    }
 +    return [];
 +  };
 +  const context = {
@@ -4556,7 +4684,7 @@
 +    setTimeout: (callback, ms) => setTimeout(callback, Math.min(ms, timerCap)),
 +    clearTimeout
 +  };
-+  const code = source.replace(/^import[^\n]*\n/gm, '') + '\n;globalThis.scanTest = { runScan, importSelected, getResults: () => [...scanResults.values()] };';
++  const code = source.replace(/^import[^\n]*\n/gm, '') + '\n;globalThis.scanTest = { runScan, importSelected, verifySiteAuthorization, getResults: () => [...scanResults.values()] };';
 +  vm.runInNewContext(code, context);
 +  await settle();
 +  return { ...context.scanTest, node, calls, controls };
@@ -4923,6 +5051,153 @@
 +  assert.equal(signal.aborted, true);
 +  assert.equal(popup.node('#importBtn').disabled, false);
 +});
++
++test('manual Authorization formats use exactly the provided Bearer and never fall back to stored credentials', async () => {
++  const token = 'fixture-manual-login-token';
++  for (const authorization of [token, `Bearer ${token}`, `Authorization: Bearer ${token}`]) {
++    const selfRequests = [];
++    const probe = makeProbe(async (path, options) => {
++      assert.equal(options.method, 'GET');
++      if (path === '/api/status') return response(fixture.status.data);
++      if (path === '/api/user/self') {
++        selfRequests.push(options.headers);
++        return response(fixture.self.data);
++      }
++      return response({ success: true });
++    }, { localStorage: fixtureStorage([['user', JSON.stringify({ id: 42, token: 'fixture-stale-storage-token' })]]) });
++    const result = await probe('https://hub.example', { userId: '42', authorization, expectedOrigin: fixture.origin });
++    assert.equal(selfRequests.length, 1);
++    assert.equal(selfRequests[0].authorization, `Bearer ${token}`);
++    assert.equal(selfRequests[0]['new-api-user'], '42');
++    assert.equal(result.authType, 'bearer');
++    assert.equal(result.authCredential, token);
++    assert.deepEqual(JSON.parse(JSON.stringify(result.authDiagnostics)), { storedTokens: 1, cookieAttempts: 0, bearerAttempts: 1, manual: true });
++    assert.ok(!JSON.stringify(result.authDiagnostics).includes(token));
++  }
++});
++
++test('changed tab origin blocks manual Authorization before any network access', async () => {
++  let requests = 0;
++  const probe = makeProbe(async () => { requests++; return response({}); }, {}, 'https://different.example');
++  const result = await probe('https://hub.example', { authorization: 'Bearer fixture-private-token', expectedOrigin: fixture.origin });
++  assert.equal(result.originMismatch, true);
++  assert.equal(result.origin, 'https://different.example');
++  assert.equal(requests, 0);
++  assert.equal(result.authCredential, undefined);
++});
++
++test('multiline or non-Bearer manual values are rejected without sending a request', async () => {
++  for (const authorization of ['Bearer fixture-token\r\nCookie: session=fixture', 'Basic fixture-token', 'Bearer bad token', 'a'.repeat(8193)]) {
++    let requests = 0;
++    const probe = makeProbe(async () => { requests++; return response({}); });
++    const result = await probe('https://hub.example', { authorization, expectedOrigin: fixture.origin });
++    assert.match(result.inputError, /Authorization 格式不正确/);
++    assert.equal(requests, 0);
++  }
++});
++
++test('manual 401 exposes only safe diagnostics and redacts reflected Authorization from response strings', async () => {
++  const token = 'fixture-rejected-manual-token';
++  const probe = makeProbe(async path => {
++    if (path === '/api/status') return response(fixture.status.data);
++    if (path === '/api/user/self') return response({ success: false, message: `Unauthorized: ${token}`, data: { detail: `Bearer ${token}`, status: 401 } }, 401);
++    return response({ message: token }, 401);
++  });
++  const result = await probe('https://hub.example', { userId: '42', authorization: `Bearer ${token}`, expectedOrigin: fixture.origin });
++  assert.equal(result.authCredential, '');
++  assert.equal(detectSite(result).importable, false);
++  assert.equal(result.self.status, 401);
++  assert.equal(result.self.data.data.status, 401);
++  assert.match(result.self.data.message, /已隐藏/);
++  assert.ok(!JSON.stringify(result).includes(token));
++  assert.deepEqual(JSON.parse(JSON.stringify(result.authDiagnostics)), { storedTokens: 0, cookieAttempts: 0, bearerAttempts: 1, manual: true });
++});
++
++test('manual request failures redact tokens in error diagnostics without exporting credentials', async () => {
++  const token = 'fixture-request-error-token';
++  const probe = makeProbe(async path => {
++    if (path === '/api/status') return response(fixture.status.data);
++    if (path === '/api/user/self') throw new Error(`Request denied for ${token}`);
++    return response({});
++  });
++  const result = await probe('https://hub.example', { authorization: token, expectedOrigin: fixture.origin });
++  assert.equal(result.authCredential, '');
++  assert.equal(result.authDiagnostics.bearerAttempts, 1);
++  assert.ok(result.errors.some(error => /已隐藏/.test(error)));
++  assert.ok(!JSON.stringify(result).includes(token));
++});
++
++test('safe automatic diagnostics distinguish no stored login token from a rejected Bearer', async () => {
++  const probe = makeProbe(async path => path === '/api/status'
++    ? response(fixture.status.data)
++    : response({ success: false, message: 'Unauthorized, invalid access token' }, 401));
++  const result = await probe('https://hub.example', { expectedOrigin: fixture.origin });
++  assert.deepEqual(JSON.parse(JSON.stringify(result.authDiagnostics)), { storedTokens: 0, cookieAttempts: 1, bearerAttempts: 0, manual: false });
++});
++
++test('manual verification is read-only, blocks overlapping actions, and makes successful login selectable', async () => {
++  let completeVerification, hubRequests = 0, injected;
++  const popup = await makePopup({
++    timerCap: 500,
++    inject(request, callback) {
++      if (!request.args[1].authorization) callback([{ result: { ...fixture, self: { status: 401, data: { message: 'Unauthorized' } } } }]);
++      else { injected = request; completeVerification = callback; }
++    },
++    async fetch() { hubRequests++; throw new Error('Verification must not contact hub'); }
++  });
++  await popup.runScan('current');
++  assert.equal(popup.node('#extensionVersion').textContent, 'v1.0.4');
++  assert.match(popup.node('#results').innerHTML, /class="authorization-input"[^>]*type="password"/);
++  const site = popup.getResults()[0];
++  const verify = popup.verifySiteAuthorization(site, 'Bearer fixture-manual-valid-token');
++  await settle();
++  assert.equal(popup.node('#scanCurrent').disabled, true);
++  assert.equal(popup.node('#scanAll').disabled, true);
++  assert.equal(popup.node('#importBtn').disabled, true);
++  await popup.runScan('all');
++  await popup.importSelected();
++  await popup.verifySiteAuthorization(site, 'Bearer fixture-overlapping-token');
++  assert.equal(popup.calls.injections, 2);
++  assert.equal(popup.calls.tabs, 1);
++  assert.equal(hubRequests, 0);
++  assert.equal(injected.args[1].expectedOrigin, fixture.origin);
++  assert.equal(injected.args[1].authorization, 'Bearer fixture-manual-valid-token');
++  completeVerification([{ result: { ...fixture, authType: 'bearer', authCredential: 'fixture-manual-valid-token', authDiagnostics: { storedTokens: 0, cookieAttempts: 0, bearerAttempts: 1, manual: true } } }]);
++  await verify;
++  assert.equal(popup.getResults()[0].importable, true);
++  assert.equal(popup.getResults()[0].authType, 'bearer');
++  assert.equal(popup.node('#scanCurrent').disabled, false);
++  assert.equal(popup.node('#importBtn').disabled, false);
++  assert.match(popup.node('#importStatus').textContent, /网页登录验证通过/);
++  assert.ok(!popup.node('#results').innerHTML.includes('fixture-manual-valid-token'));
++  assert.equal(popup.calls.stored.length, 0);
++  assert.equal(hubRequests, 0);
++});
++
++test('failed manual verification restores controls and allows a corrected Authorization retry', async () => {
++  let manualAttempts = 0, hubRequests = 0;
++  const popup = await makePopup({
++    inject(request, callback) {
++      if (request.args[1].authorization) manualAttempts++;
++      callback([{ result: manualAttempts === 2
++        ? { ...fixture, authType: 'bearer', authCredential: 'fixture-corrected-manual-token' }
++        : { ...fixture, self: { status: 401, data: { message: 'Unauthorized, invalid access token' } }, authType: 'cookie', authCredential: '' } }]);
++    },
++    async fetch() { hubRequests++; throw new Error('Unexpected hub request'); }
++  });
++  await popup.runScan('current');
++  await popup.verifySiteAuthorization(popup.getResults()[0], 'Bearer fixture-invalid-manual-token');
++  assert.equal(popup.getResults()[0].authCredential, '');
++  assert.equal(popup.getResults()[0].importable, false);
++  assert.equal(popup.node('#scanCurrent').disabled, false);
++  assert.equal(popup.node('#scanAll').disabled, false);
++  assert.match(popup.node('#results').innerHTML, /verify-auth/);
++  assert.match(popup.node('#importStatus').textContent, /验证未通过/);
++  await popup.verifySiteAuthorization(popup.getResults()[0], 'Bearer fixture-corrected-manual-token');
++  assert.equal(popup.getResults()[0].importable, true);
++  assert.equal(popup.getResults()[0].authCredential, 'fixture-corrected-manual-token');
++  assert.equal(hubRequests, 0);
++});
 --- /dev/null
 +++ b/test/newApiProtocol.test.js
 @@ -0,0 +1,39 @@
@@ -5060,8 +5335,19 @@
 +exit /b 1
 --- /dev/null
 +++ b/验证记录.md
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,83 @@
 +# Cloudflare 适配验证记录
++
++## 扩展 1.0.4：未授权时直接验证网页 Authorization
++
++- 用户确认重新安装 1.0.3 后 AnyRouter 仍返回 HTTP 401 invalid access token。网页登录刷新后仍显示个人资料；不能以此错误单独判断用户已退出登录。
++- 只针对自动识别失败增加密码输入与「验证网页登录」按钮。先向已扫描的同一站点 GET 验证；成功后用户再选择导入。验证失败不向积分台发凭据。
++- 探测前绑定原始 origin，标签页导航到别的站点时零请求退出；手工模式仅尝试用户填写的 Bearer，不悄悄退回 Cookie。错误中的令牌回显脱敏。
++- 新增 8 项回归测试，全套 Node 169/169 通过，见 verification/extension-1.0.4-tests.txt。此次服务端代码未变，不重复运行 Workers 构建。
++- 浏览器验证使用本地测试夹具与实际扩展 UI：401 表单可见；填入测试 Bearer 后显示 1 个已登录可用，导入按钮可用；修复复选框挤压状态标签的问题。不是实机扩展注入/真实账号验证。
++- 浏览器访问线上 /health 确认 ok=true、version=1.0.1-cf.1，上一轮云端认证代码已生效。
++- AnyRouter 公共前端脚本获取返回 307 循环，未取得现行存储结构证据；未声称已自动提取真实登录令牌或真实签到成功。
++
 +
 +## 1.0.1-cf.1 / 扩展 1.0.3：网页登录认证与 AnyRouter 签到
 +

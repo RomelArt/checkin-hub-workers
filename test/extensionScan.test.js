@@ -31,7 +31,7 @@ async function makePopup({ inject, query, fetch, cookies, timerCap = 35 } = {}) 
     return nodes.get(selector);
   };
   const calls = { tabs: 0, injections: 0, cookies: 0, stored: [] };
-  const controls = { ids: [], picks: [] };
+  const controls = { ids: [], picks: [], authorizations: [], verify: [] };
   const querySelectorAll = selector => {
     const html = node('#results').innerHTML;
     if (selector === '.uid-input') {
@@ -43,6 +43,14 @@ async function makePopup({ inject, query, fetch, cookies, timerCap = 35 } = {}) 
       return controls.picks;
     }
     if (selector === '.pick:checked') return controls.picks.filter(box => box.checked);
+    if (selector === '.authorization-input') {
+      controls.authorizations = [...html.matchAll(/class="authorization-input" data-origin="([^"]+)"/g)].map(match => ({ dataset: { origin: match[1] }, value: '' }));
+      return controls.authorizations;
+    }
+    if (selector === '.verify-auth') {
+      controls.verify = [...html.matchAll(/class="verify-auth" data-origin="([^"]+)"/g)].map(match => ({ dataset: { origin: match[1] } }));
+      return controls.verify;
+    }
     return [];
   };
   const context = {
@@ -70,7 +78,7 @@ async function makePopup({ inject, query, fetch, cookies, timerCap = 35 } = {}) 
     setTimeout: (callback, ms) => setTimeout(callback, Math.min(ms, timerCap)),
     clearTimeout
   };
-  const code = source.replace(/^import[^\n]*\n/gm, '') + '\n;globalThis.scanTest = { runScan, importSelected, getResults: () => [...scanResults.values()] };';
+  const code = source.replace(/^import[^\n]*\n/gm, '') + '\n;globalThis.scanTest = { runScan, importSelected, verifySiteAuthorization, getResults: () => [...scanResults.values()] };';
   vm.runInNewContext(code, context);
   await settle();
   return { ...context.scanTest, node, calls, controls };
@@ -436,4 +444,151 @@ test('import timeout includes response body and restores controls without leakin
   assert.match(popup.node('#importStatus').textContent, /积分台请求超时/);
   assert.equal(signal.aborted, true);
   assert.equal(popup.node('#importBtn').disabled, false);
+});
+
+test('manual Authorization formats use exactly the provided Bearer and never fall back to stored credentials', async () => {
+  const token = 'fixture-manual-login-token';
+  for (const authorization of [token, `Bearer ${token}`, `Authorization: Bearer ${token}`]) {
+    const selfRequests = [];
+    const probe = makeProbe(async (path, options) => {
+      assert.equal(options.method, 'GET');
+      if (path === '/api/status') return response(fixture.status.data);
+      if (path === '/api/user/self') {
+        selfRequests.push(options.headers);
+        return response(fixture.self.data);
+      }
+      return response({ success: true });
+    }, { localStorage: fixtureStorage([['user', JSON.stringify({ id: 42, token: 'fixture-stale-storage-token' })]]) });
+    const result = await probe('https://hub.example', { userId: '42', authorization, expectedOrigin: fixture.origin });
+    assert.equal(selfRequests.length, 1);
+    assert.equal(selfRequests[0].authorization, `Bearer ${token}`);
+    assert.equal(selfRequests[0]['new-api-user'], '42');
+    assert.equal(result.authType, 'bearer');
+    assert.equal(result.authCredential, token);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.authDiagnostics)), { storedTokens: 1, cookieAttempts: 0, bearerAttempts: 1, manual: true });
+    assert.ok(!JSON.stringify(result.authDiagnostics).includes(token));
+  }
+});
+
+test('changed tab origin blocks manual Authorization before any network access', async () => {
+  let requests = 0;
+  const probe = makeProbe(async () => { requests++; return response({}); }, {}, 'https://different.example');
+  const result = await probe('https://hub.example', { authorization: 'Bearer fixture-private-token', expectedOrigin: fixture.origin });
+  assert.equal(result.originMismatch, true);
+  assert.equal(result.origin, 'https://different.example');
+  assert.equal(requests, 0);
+  assert.equal(result.authCredential, undefined);
+});
+
+test('multiline or non-Bearer manual values are rejected without sending a request', async () => {
+  for (const authorization of ['Bearer fixture-token\r\nCookie: session=fixture', 'Basic fixture-token', 'Bearer bad token', 'a'.repeat(8193)]) {
+    let requests = 0;
+    const probe = makeProbe(async () => { requests++; return response({}); });
+    const result = await probe('https://hub.example', { authorization, expectedOrigin: fixture.origin });
+    assert.match(result.inputError, /Authorization 格式不正确/);
+    assert.equal(requests, 0);
+  }
+});
+
+test('manual 401 exposes only safe diagnostics and redacts reflected Authorization from response strings', async () => {
+  const token = 'fixture-rejected-manual-token';
+  const probe = makeProbe(async path => {
+    if (path === '/api/status') return response(fixture.status.data);
+    if (path === '/api/user/self') return response({ success: false, message: `Unauthorized: ${token}`, data: { detail: `Bearer ${token}`, status: 401 } }, 401);
+    return response({ message: token }, 401);
+  });
+  const result = await probe('https://hub.example', { userId: '42', authorization: `Bearer ${token}`, expectedOrigin: fixture.origin });
+  assert.equal(result.authCredential, '');
+  assert.equal(detectSite(result).importable, false);
+  assert.equal(result.self.status, 401);
+  assert.equal(result.self.data.data.status, 401);
+  assert.match(result.self.data.message, /已隐藏/);
+  assert.ok(!JSON.stringify(result).includes(token));
+  assert.deepEqual(JSON.parse(JSON.stringify(result.authDiagnostics)), { storedTokens: 0, cookieAttempts: 0, bearerAttempts: 1, manual: true });
+});
+
+test('manual request failures redact tokens in error diagnostics without exporting credentials', async () => {
+  const token = 'fixture-request-error-token';
+  const probe = makeProbe(async path => {
+    if (path === '/api/status') return response(fixture.status.data);
+    if (path === '/api/user/self') throw new Error(`Request denied for ${token}`);
+    return response({});
+  });
+  const result = await probe('https://hub.example', { authorization: token, expectedOrigin: fixture.origin });
+  assert.equal(result.authCredential, '');
+  assert.equal(result.authDiagnostics.bearerAttempts, 1);
+  assert.ok(result.errors.some(error => /已隐藏/.test(error)));
+  assert.ok(!JSON.stringify(result).includes(token));
+});
+
+test('safe automatic diagnostics distinguish no stored login token from a rejected Bearer', async () => {
+  const probe = makeProbe(async path => path === '/api/status'
+    ? response(fixture.status.data)
+    : response({ success: false, message: 'Unauthorized, invalid access token' }, 401));
+  const result = await probe('https://hub.example', { expectedOrigin: fixture.origin });
+  assert.deepEqual(JSON.parse(JSON.stringify(result.authDiagnostics)), { storedTokens: 0, cookieAttempts: 1, bearerAttempts: 0, manual: false });
+});
+
+test('manual verification is read-only, blocks overlapping actions, and makes successful login selectable', async () => {
+  let completeVerification, hubRequests = 0, injected;
+  const popup = await makePopup({
+    timerCap: 500,
+    inject(request, callback) {
+      if (!request.args[1].authorization) callback([{ result: { ...fixture, self: { status: 401, data: { message: 'Unauthorized' } } } }]);
+      else { injected = request; completeVerification = callback; }
+    },
+    async fetch() { hubRequests++; throw new Error('Verification must not contact hub'); }
+  });
+  await popup.runScan('current');
+  assert.equal(popup.node('#extensionVersion').textContent, 'v1.0.4');
+  assert.match(popup.node('#results').innerHTML, /class="authorization-input"[^>]*type="password"/);
+  const site = popup.getResults()[0];
+  const verify = popup.verifySiteAuthorization(site, 'Bearer fixture-manual-valid-token');
+  await settle();
+  assert.equal(popup.node('#scanCurrent').disabled, true);
+  assert.equal(popup.node('#scanAll').disabled, true);
+  assert.equal(popup.node('#importBtn').disabled, true);
+  await popup.runScan('all');
+  await popup.importSelected();
+  await popup.verifySiteAuthorization(site, 'Bearer fixture-overlapping-token');
+  assert.equal(popup.calls.injections, 2);
+  assert.equal(popup.calls.tabs, 1);
+  assert.equal(hubRequests, 0);
+  assert.equal(injected.args[1].expectedOrigin, fixture.origin);
+  assert.equal(injected.args[1].authorization, 'Bearer fixture-manual-valid-token');
+  completeVerification([{ result: { ...fixture, authType: 'bearer', authCredential: 'fixture-manual-valid-token', authDiagnostics: { storedTokens: 0, cookieAttempts: 0, bearerAttempts: 1, manual: true } } }]);
+  await verify;
+  assert.equal(popup.getResults()[0].importable, true);
+  assert.equal(popup.getResults()[0].authType, 'bearer');
+  assert.equal(popup.node('#scanCurrent').disabled, false);
+  assert.equal(popup.node('#importBtn').disabled, false);
+  assert.match(popup.node('#importStatus').textContent, /网页登录验证通过/);
+  assert.ok(!popup.node('#results').innerHTML.includes('fixture-manual-valid-token'));
+  assert.equal(popup.calls.stored.length, 0);
+  assert.equal(hubRequests, 0);
+});
+
+test('failed manual verification restores controls and allows a corrected Authorization retry', async () => {
+  let manualAttempts = 0, hubRequests = 0;
+  const popup = await makePopup({
+    inject(request, callback) {
+      if (request.args[1].authorization) manualAttempts++;
+      callback([{ result: manualAttempts === 2
+        ? { ...fixture, authType: 'bearer', authCredential: 'fixture-corrected-manual-token' }
+        : { ...fixture, self: { status: 401, data: { message: 'Unauthorized, invalid access token' } }, authType: 'cookie', authCredential: '' } }]);
+    },
+    async fetch() { hubRequests++; throw new Error('Unexpected hub request'); }
+  });
+  await popup.runScan('current');
+  await popup.verifySiteAuthorization(popup.getResults()[0], 'Bearer fixture-invalid-manual-token');
+  assert.equal(popup.getResults()[0].authCredential, '');
+  assert.equal(popup.getResults()[0].importable, false);
+  assert.equal(popup.node('#scanCurrent').disabled, false);
+  assert.equal(popup.node('#scanAll').disabled, false);
+  assert.match(popup.node('#results').innerHTML, /verify-auth/);
+  assert.match(popup.node('#importStatus').textContent, /验证未通过/);
+  await popup.verifySiteAuthorization(popup.getResults()[0], 'Bearer fixture-corrected-manual-token');
+  assert.equal(popup.getResults()[0].importable, true);
+  assert.equal(popup.getResults()[0].authCredential, 'fixture-corrected-manual-token');
+  assert.equal(hubRequests, 0);
 });

@@ -41,10 +41,16 @@ async function saveSettings() {
 function probeInPage(hubOrigin, limits = {}) {
   const NUMERIC = /^\d{1,20}$/;
   if (location.origin === hubOrigin) return { isHub: true, origin: location.origin };
+  if (limits.expectedOrigin && location.origin !== limits.expectedOrigin) return { origin: location.origin, originMismatch: true };
+  const manualAuthorization = String(limits.authorization || '').trim().replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '').trim();
+  if (manualAuthorization && (manualAuthorization.length > 8192 || !/^[A-Za-z0-9._~+\/-]+=*$/.test(manualAuthorization))) {
+    return { origin: location.origin, inputError: 'Authorization 格式不正确，请只复制请求标头中这一项的完整值（Bearer …）' };
+  }
   const requestTimeoutMs = Math.max(1, Number(limits.requestTimeoutMs) || 4000);
   const totalTimeoutMs = Math.max(1, Number(limits.totalTimeoutMs) || 18000);
   const deadline = Date.now() + totalTimeoutMs;
   const probeErrors = [];
+  const authDiagnostics = { storedTokens: 0, cookieAttempts: 0, bearerAttempts: 0, manual: Boolean(manualAuthorization) };
   let timedOut = false;
   const storageEntries = () => {
     const collect = store => {
@@ -180,6 +186,7 @@ function probeInPage(hubOrigin, limits = {}) {
     const candidates = candidatesFromStorage(entries);
     if (NUMERIC.test(String(limits.userId || ''))) candidates.unshift(String(limits.userId));
     const tokens = tokensFromStorage(entries);
+    authDiagnostics.storedTokens = tokens.length;
     let self;
     let authType = 'cookie';
     let authCredential = '';
@@ -188,9 +195,10 @@ function probeInPage(hubOrigin, limits = {}) {
       && result.data?.data && typeof result.data.data === 'object'
       && ['id', 'quota', 'username'].some(key => result.data.data[key] !== undefined);
     probeAuth: for (const candidate of candidates.length ? [...candidates] : ['']) {
-      for (const token of ['', ...tokens]) {
+      for (const token of manualAuthorization ? [manualAuthorization] : ['', ...tokens]) {
         if (Date.now() >= deadline) break;
         const headers = { ...(candidate ? { 'new-api-user': candidate } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) };
+        if (token) authDiagnostics.bearerAttempts++; else authDiagnostics.cookieAttempts++;
         self = await getJSON('/api/user/self', headers);
         if (hasUser(self)) {
           const verifiedId = NUMERIC.test(String(self.data.data.id ?? '')) ? String(self.data.data.id) : candidate;
@@ -214,30 +222,40 @@ function probeInPage(hubOrigin, limits = {}) {
     if (!looksPanel && !looksUser) {
       discovery = await discoverInPage(getJSON);
     }
+    // 失败响应可能回显请求值；返回前隐藏所有已尝试令牌。
+    const secrets = [manualAuthorization, ...tokens].filter(Boolean);
+    const sanitize = value => {
+      if (typeof value === 'string') return secrets.reduce((text, token) => text.split(token).join('[已隐藏]'), value);
+      if (Array.isArray(value)) return value.map(sanitize);
+      if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitize(item)]));
+      return value;
+    };
     return {
       origin: location.origin,
       title: String(document.title || '').slice(0, 80),
-      status, self, checkin, authType, authCredential,
+      status, self: sanitize(self), checkin: sanitize(checkin), authType, authCredential, authDiagnostics,
       userId: candidates[0] || '',
       candidates,
       discovery,
       timedOut,
-      errors: probeErrors.slice(0, 8)
+      errors: sanitize(probeErrors.slice(0, 8))
     };
   })();
 }
 
-async function probeTab(tab, hubUrl, userId = '') {
+async function probeTab(tab, hubUrl, userId = '', authorization = '') {
   try {
     const [injection] = await withTimeout(callApi(chrome.scripting.executeScript.bind(chrome.scripting), {
       target: { tabId: tab.tabId ?? tab.id },
       func: probeInPage,
-      args: [hubUrl ? new URL(hubUrl).origin : '', { userId }]
+      args: [hubUrl ? new URL(hubUrl).origin : '', { userId, authorization, expectedOrigin: tab.origin }]
     }), 20000, '扫描超时（20 秒）：页面通信未结束，请先刷新目标网页并确认已登录后重试');
     const probe = injection?.result ?? injection;
     if (!probe) return { origin: tab.origin, error: '无法读取页面（可能被浏览器限制）', status: 'error' };
     if (probe.isHub) return null;
-    const site = { ...detectSite(probe), tabId: tab.tabId ?? tab.id, candidates: probe.candidates || [], authType: probe.authType === 'bearer' ? 'bearer' : 'cookie', authCredential: probe.authType === 'bearer' ? probe.authCredential || '' : '' };
+    if (probe.originMismatch) throw new Error('目标标签页已切换站点，请重新扫描；未发送登录凭据');
+    if (probe.inputError) throw new Error(probe.inputError);
+    const site = { ...detectSite(probe), tabId: tab.tabId ?? tab.id, candidates: probe.candidates || [], authType: probe.authType === 'bearer' ? 'bearer' : 'cookie', authCredential: probe.authType === 'bearer' ? probe.authCredential || '' : '', authDiagnostics: probe.authDiagnostics || null };
     if (site.status === 'unsupported' && (probe.timedOut || probe.errors?.length)) {
       site.status = 'error';
       site.error = probe.timedOut ? '扫描超时：站点接口未及时响应，请刷新网页后重试' : probe.errors[0];
@@ -295,7 +313,8 @@ function renderResults() {
         ${badge(site)}
       </div>
       <p class="desc">${escapeHtml(describeSite(site))}</p>
-      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">可从目标站点 self 请求的 New-Api-User 核对；补填后由积分台验证，通过才保存。</p>` : ''}
+      ${site.authDiagnostics ? `<p class="hint">认证探测：Cookie ${Number(site.authDiagnostics.cookieAttempts) || 0} 次 · 找到登录令牌 ${Number(site.authDiagnostics.storedTokens) || 0} 个 · Bearer ${Number(site.authDiagnostics.bearerAttempts) || 0} 次</p>` : ''}
+      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">以目标网页 self 请求的 New-Api-User 为准。自动识别失败时，可在下面填写同一请求的 Authorization，再点验证。</p><label>网页登录 Authorization（可选）<input class="authorization-input" data-origin="${site.origin}" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer …；只填在此处，无需发到聊天"></label><button class="verify-auth" data-origin="${site.origin}" ${authBusy || scanBusy ? 'disabled' : ''}>验证网页登录</button><p class="hint">仅向当前站点验证，验证成功后再由你点击「加入积分台」。不会保存到扩展设置。</p>` : ''}
       ${site.error ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
     </div>`).join('') || '<p class="hint">还没有扫描结果。</p>';
   document.querySelectorAll('.uid-input').forEach(input => {
@@ -316,7 +335,47 @@ function renderResults() {
       refreshImportButton();
     };
   });
+  document.querySelectorAll('.verify-auth').forEach(button => {
+    button.onclick = () => {
+      const site = scanResults.get(button.dataset.origin);
+      const input = [...document.querySelectorAll('.authorization-input')].find(item => item.dataset.origin === button.dataset.origin);
+      const authorization = input?.value || '';
+      if (input) input.value = '';
+      return verifySiteAuthorization(site, authorization);
+    };
+  });
   refreshImportButton();
+}
+
+let authBusy = false;
+
+async function verifySiteAuthorization(site, authorization = '') {
+  if (!site || authBusy || scanBusy) return;
+  const origin = site.origin;
+  authBusy = true;
+  $('#scanCurrent').disabled = true;
+  $('#scanAll').disabled = true;
+  $('#importStatus').textContent = '正在验证网页登录（只读）…';
+  renderResults();
+  try {
+    const result = await probeTab(site, settings.hubUrl, site.userId, authorization);
+    if (!result || result.origin !== origin) throw new Error('目标标签页已切换，请重新扫描');
+    if (result.status === 'error') {
+      site.error = result.error;
+    } else scanResults.set(origin, result);
+    $('#importStatus').textContent = result.loggedIn ? '网页登录验证通过，请勾选后点击「加入积分台」。' : '网页登录验证未通过，请查看下方原因；凭据未导入。';
+  } catch (error) {
+    site.error = error.message;
+    $('#importStatus').textContent = '网页登录验证未完成；凭据未导入。';
+  } finally {
+    authorization = '';
+    authBusy = false;
+    $('#scanCurrent').disabled = false;
+    $('#scanAll').disabled = false;
+    const current = [...scanResults.values()];
+    $('#scanStatus').textContent = `当前结果：${current.length} 个站点，${current.filter(item => item.loggedIn).length} 个已登录可用。`;
+    renderResults();
+  }
 }
 
 function selectedSites() {
@@ -325,7 +384,7 @@ function selectedSites() {
 
 function refreshImportButton() {
   const settingsReady = settings.hubUrl && settings.importToken;
-  $('#importBtn').disabled = scanBusy || !(selectedSites().length && settingsReady);
+  $('#importBtn').disabled = scanBusy || authBusy || !(selectedSites().length && settingsReady);
   if (!settingsReady) $('#importStatus').textContent = '请先在「积分台连接设置」里填写地址与导入 Token。';
 }
 
@@ -348,6 +407,7 @@ async function hubFetch(path, options = {}) {
 }
 
 async function importSelected() {
+  if (authBusy || scanBusy) return;
   const sites = selectedSites();
   $('#importBtn').disabled = true;
   for (const site of sites) {
@@ -393,7 +453,7 @@ async function importSelected() {
 let scanBusy = false;
 
 async function runScan(kind) {
-  if (scanBusy) return;
+  if (scanBusy || authBusy) return;
   $('#importStatus').textContent = '';
   scanResults.clear();
   if (!settings.hubUrl) { renderResults(); $('#scanStatus').textContent = '请先填写积分台地址。'; return; }
@@ -438,6 +498,7 @@ $('#scanAll').onclick = () => runScan('all');
 $('#importBtn').onclick = importSelected;
 
 (async () => {
+  $('#extensionVersion').textContent = `v${chrome.runtime.getManifest?.().version || '1.0.4'}`;
   settings = await loadSettings();
   if (settings.hubUrl) $('#settingsHint').textContent = `已保存：${settings.hubUrl}`;
   renderResults();

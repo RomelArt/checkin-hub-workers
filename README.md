@@ -7,12 +7,13 @@
 - 上游说明完整保存在 `UPSTREAM_README.md`。
 - 不包含此前独立实现的 APIHub 程序、页面、存储或管理 Token 方案。
 
-## 本次更新：1.0.1-cf.1 / 扩展 1.0.3
+## 本次更新：1.0.1-cf.1 / 扩展 1.0.4
 
+- 1.0.4 增加自动识别失败后的「网页登录 Authorization」密码输入与单独验证，详见 browser-extension/README.md；真实 AnyRouter 的自动识别与云端签到仍需账号验证。
 - 扩展支持网页保存的 `user.token`、`user.access_token` 与独立登录 access token；先验证账号接口，再将有效凭据导入。
 - 服务端验证、加密保存、余额查询与签到支持 Cookie / Bearer，并兼容历史 Cookie 账号。
 - 精确匹配 `anyrouter.top` 使用 `/api/user/sign_in`；其他 New API 站点保持 `/api/user/checkin`，不尝试第二次 POST 回退。
-- 需要同时更新云端程序和扩展。`/health` 的 `version` 应为 `1.0.1-cf.1`；本地扩展需在扩展管理页重新加载至 `1.0.3`。
+- 需要同时更新云端程序和扩展。`/health` 的 `version` 应为 `1.0.1-cf.1`；本地扩展需在扩展管理页重新加载至 `1.0.4`。
 - access token 过期后需重新登录并导入；站点返回验证网页仍可能阻止云端查询或签到。
 
 ## 免费方案与保留功能

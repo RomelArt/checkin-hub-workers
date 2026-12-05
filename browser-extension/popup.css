@@ -12,16 +12,20 @@ button:disabled{opacity:.45;cursor:not-allowed}
 #actions button{flex:1}
 .hint{color:#9a7183;font-size:11px;margin:4px 0 0;word-break:break-all}
 .site{margin:8px 0;padding:9px 11px;border:1px solid #f0d4e0;border-radius:11px;background:#fff}
-.site .head{display:flex;gap:7px;align-items:baseline}
+.site .head{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.site .head .pick{width:auto;margin:0;flex:none}
 .site .name{font-weight:750;color:#6f3d55;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .site .origin{color:#9a7183;font-size:11px}
 .site .desc{margin:4px 0 0;font-size:12px;color:#5b4450}
 .site .error{color:#c2506e}
 .site .uid-row{display:flex;gap:6px;margin-top:6px;align-items:center;font-size:12px;color:#8a6a78}
 .site .uid-row input{width:120px}
+.site>label{display:block;margin-top:7px;font-size:12px}
+.verify-auth{margin-top:6px}
+#extensionVersion{color:#9a7183;font-size:11px;font-weight:500}
 footer{margin-top:10px}
 #results{max-height:320px;overflow:auto}
-.badge{display:inline-block;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:750;margin-left:6px}
+.badge{display:inline-block;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:750;margin-left:6px;white-space:nowrap}
 .badge.ok{background:#e8f7ef;color:#3d8b66}
 .badge.warn{background:#fff3d6;color:#a07a1f}
 .badge.bad{background:#ffe6ec;color:#c2506e}
