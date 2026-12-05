@@ -1,5 +1,5 @@
-// AnyRouter uses a distinct check-in route. Restrict this compatibility rule to
-// its exact public hostname; arbitrary imported sites keep the New API route.
+// Login-reward sites use their login flow; New API sites use the standard
+// check-in route, including the current AnyRouter deployment.
 export function isLoginRewardSite(baseUrl) {
   try {
     const url = new URL(baseUrl);
@@ -15,8 +15,5 @@ export function loginRewardReady(account) {
 
 export function newApiCheckinPath(baseUrl) {
   if (isLoginRewardSite(baseUrl)) throw new Error('该站点通过重新登录领取每日奖励，不支持普通签到接口');
-  try {
-    if (new URL(baseUrl).hostname === 'anyrouter.top') return '/api/user/sign_in';
-  } catch {}
   return '/api/user/checkin';
 }

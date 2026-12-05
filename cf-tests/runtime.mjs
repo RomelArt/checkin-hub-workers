@@ -60,7 +60,7 @@ const mfOptions = convertV4MiniflareOptions({
     if (url.pathname === '/balance') return Response.json({ balance: 12.5 });
     if (url.pathname === '/checkin' && request.method === 'POST') { remoteCheckins++; return Response.json({ success: true, message: '签到成功' }); }
     if (url.pathname === '/api/user/self') return Response.json({ success: true, data: { id: Number(identity.id), quota: identity.quota } });
-    if (url.pathname === (url.hostname === 'anyrouter.top' ? '/api/user/sign_in' : '/api/user/checkin')) {
+    if (url.pathname === '/api/user/checkin') {
       if (request.method === 'POST') remoteCheckins++;
       return Response.json({ success: true, message: request.method === 'POST' ? '签到成功' : 'checkin supported', data: {} });
     }
@@ -212,7 +212,7 @@ try {
   const beforeAnyrouterRequests = remoteRequests.length;
   const anyrouterResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'AnyRouter 协议夹具', baseUrl: 'https://anyrouter.top', panelType: 'newapi', userId: '123', authType: 'bearer', credential: 'fixture-workers-access-token', browserCookie: 'acw_tc=fixture-workers-clearance', browserUserAgent: 'Fixture Workers Browser/1.0' }) });
   const anyrouterImported = await anyrouterResponse.json();
-  check(anyrouterResponse.ok && anyrouterImported.verification.checkinSupported === true && remoteCheckins === beforeAnyrouter, 'AnyRouter import verifies Bearer and probes sign_in without a write');
+  check(anyrouterResponse.ok && anyrouterImported.verification.checkinSupported === true && remoteCheckins === beforeAnyrouter, 'AnyRouter import verifies Bearer and probes checkin without a write');
   const handshakeRequests = anyRouterRequestsSince(beforeAnyrouterRequests);
   check(handshakeRequests.every(request => request.method === 'GET') && handshakeRequests[0].path === '/api/status' && handshakeRequests[1].path === '/api/status' && !handshakeRequests[0].cookie.includes('acw_sc__v2=') && handshakeRequests[1].cookie.includes(`acw_sc__v2=${anyrouterChallengeValue}`), 'AnyRouter import resolves one known read-only challenge before verification');
   const combinedState = (await raw.exec('SELECT value FROM hub_state ORDER BY id')).map(row => row.value).join('');
@@ -224,13 +224,13 @@ try {
   anyrouterClearance = 'fixture-workers-renewed-clearance';
   const beforeCombinedCheckin = remoteRequests.length;
   const combinedCheckin = await json(`/api/accounts/${anyrouterImported.account.id}/checkin`, 'POST');
-  check(combinedCheckin.lastCheckinStatus === 'ok' && remoteCheckins === beforeAnyrouter + 1, 'AnyRouter browser Cookie and User-Agent survive eviction for one sign_in POST');
-  check(JSON.stringify(anyRouterRequestsSince(beforeCombinedCheckin).slice(0, 3).map(request => [request.method, request.path])) === JSON.stringify([['GET', '/api/user/self'], ['GET', '/api/user/self'], ['POST', '/api/user/sign_in']]), 'expired AnyRouter clearance is renewed by two self GETs before one POST');
+  check(combinedCheckin.lastCheckinStatus === 'ok' && remoteCheckins === beforeAnyrouter + 1, 'AnyRouter browser Cookie and User-Agent survive eviction for one checkin POST');
+  check(JSON.stringify(anyRouterRequestsSince(beforeCombinedCheckin).slice(0, 3).map(request => [request.method, request.path])) === JSON.stringify([['GET', '/api/user/self'], ['GET', '/api/user/self'], ['POST', '/api/user/checkin']]), 'expired AnyRouter clearance is renewed by two self GETs before one POST');
   check(combinedCheckin.hasBrowserCookie && !('browserCookie' in combinedCheckin) && !('credential' in combinedCheckin), 'account action masks supplemental and primary credentials');
   const combinedView = (await json('/api/dashboard')).accounts.find(account => account.id === anyrouterImported.account.id);
   check(combinedView.hasBrowserCookie && !('browserCookie' in combinedView), 'dashboard masks supplemental browser Cookie');
   check(remoteRequests.filter(request => request.host === 'anyrouter.top' && request.path === '/api/status').every(request => request.cookie.includes('acw_tc=') && request.userAgent === 'Fixture Workers Browser/1.0' && !request.authorization), 'same-origin public metadata carries browser session but no Bearer token');
-  check(remoteRequests.filter(request => request.host === 'anyrouter.top' && request.method === 'POST').every(request => request.path === '/api/user/sign_in'), 'AnyRouter never posts to the standard checkin route');
+  check(remoteRequests.filter(request => request.host === 'anyrouter.top' && request.method === 'POST').every(request => request.path === '/api/user/checkin'), 'AnyRouter posts only to the current checkin route, never the retired sign_in route');
   await mf.unsafeEvictDurableObject('checkin-hub-workers-test', 'CheckinHub', { name: 'main' });
   const beforeRenewedPoll = remoteRequests.length;
   check((await json(`/api/accounts/${anyrouterImported.account.id}/poll`, 'POST')).lastStatus === 'ok' && anyRouterRequestsSince(beforeRenewedPoll).every(request => request.cookie.includes(`acw_tc=${anyrouterClearance}`)), 'runAccount persists renewed clearance across Durable Object eviction');

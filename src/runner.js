@@ -131,14 +131,23 @@ export function newApiAuthHeaders(account, requestUrl = account.baseUrl) {
   };
 }
 
+function anyRouterAuthenticationError(status, isCheckin) {
+  const stage = isCheckin ? '签到请求被拒绝' : '账号身份验证失败';
+  return new Error(`Any Router ${stage} (HTTP ${status})：积分台登录已失效，保存的会话或访问令牌可能已过期、撤销或不被站点接受。请更新积分台凭据；持久访问可在站点“安全与访问 → 访问令牌”创建 PAT 后配置到积分台。签到是否可用仍取决于站点接口和令牌权限。`);
+}
+
 export async function call(account, endpoint, method, panelType = 'generic', retried = false) {
   const url = await safeUrl(account.baseUrl, endpoint);
   const requestMethod = String(method || 'GET').toUpperCase();
   const anyRouterSession = ['newapi', 'public'].includes(panelType) && isAnyRouterRequest(account, url);
-  if (anyRouterSession && requestMethod === 'POST' && url.pathname === '/api/user/sign_in') {
-    const self = await call(account, '/api/user/self', 'GET', 'newapi');
+  const anyRouterCheckin = anyRouterSession && requestMethod === 'POST' && url.pathname === '/api/user/checkin';
+  const anyRouterAuthRequest = anyRouterSession && panelType === 'newapi' && (url.pathname === '/api/user/self' || anyRouterCheckin);
+  if (anyRouterCheckin) {
+    let self;
+    try { self = await call(account, '/api/user/self', 'GET', 'newapi'); }
+    catch (error) { throw new Error(`签到前身份验证失败，尚未提交签到：${error.message}`); }
     if (self?.success !== true || !self.data || String(self.data.id || '') !== String(account.userId || '') || !account.userId || readRemainingQuota(self) === undefined || isExpiredAuthentication(200, self)) {
-      throw new Error('签到前登录验证未通过，未发送签到请求');
+      throw new Error('签到前身份验证失败，尚未提交签到：账号身份或余额信息未通过验证');
     }
   }
   const headers = {
@@ -171,6 +180,9 @@ export async function call(account, endpoint, method, panelType = 'generic', ret
       text = await response.text();
     }
   }
+  // Authentication failures may echo submitted credentials. Use a fixed message
+  // and identify whether the failed request was profile verification or check-in.
+  if (anyRouterAuthRequest && response.status === 401) throw anyRouterAuthenticationError(response.status, anyRouterCheckin);
   let data;
   try { data = JSON.parse(text); } catch {
     const html = isHtmlResponse(text, response.headers.get('content-type') || '');
@@ -180,6 +192,7 @@ export async function call(account, endpoint, method, panelType = 'generic', ret
     }
     throw new Error(html ? htmlResponseMessage(text, response.status) : loginRedirect ? `接口重定向到登录页面 (HTTP ${response.status})` : text.slice(0, 200) || `接口没有返回 JSON (HTTP ${response.status})`);
   }
+  if (anyRouterAuthRequest && response.ok && isExpiredAuthentication(response.status, data)) throw anyRouterAuthenticationError(response.status, anyRouterCheckin);
   if (isExpiredAuthentication(response.status, data) && !retried && panelType === 'generic' && await refreshBearer(account)) {
     return call(account, endpoint, method, panelType, true);
   }

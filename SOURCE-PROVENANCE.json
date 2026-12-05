@@ -1,8 +1,8 @@
 {
   "source": "https://github.com/fox988r/checkin-hub",
   "commit": "1c5f9549abadbf4e37caa527f75549d23f57b58e",
-  "portVersion": "1.2.0-cf.1",
-  "extensionVersion": "1.2.0",
+  "portVersion": "1.2.1-cf.1",
+  "extensionVersion": "1.2.1",
   "verificationDate": "2026-12-05",
   "timeZone": "Asia/Shanghai",
   "unchangedOriginalFiles": [

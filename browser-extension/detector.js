@@ -157,8 +157,11 @@ export function detectSite(probe) {
       result.error = `账号接口要求核对用户 ID（HTTP ${probe.self.status}）：${selfMessage}`;
     } else if ([401, 403].includes(probe.self?.status) || /未登录|登录已?失效|unauthorized|not\s+logged\s+in/i.test(selfMessage)) {
       const triedCandidates = Boolean(probe.candidates?.length);
-      result.status = triedCandidates ? 'unauthenticated' : 'missing-user-id';
-      result.error = triedCandidates
+      const anyRouter = probe.origin === 'https://anyrouter.top';
+      result.status = anyRouter || triedCandidates ? 'unauthenticated' : 'missing-user-id';
+      result.error = anyRouter
+        ? `AnyRouter 账号接口未授权（HTTP ${probe.self.status}）。新版网页登录令牌仅保存在页面内存中，并会自动续期。请到 AnyRouter「安全与访问 → 访问令牌」创建用于积分台的访问令牌，或核对已有令牌的有效期和权限；将访问令牌填入下方 Authorization，点击验证后再加入积分台。接口未授权不能单独证明网页已退出登录。`
+        : triedCandidates
         ? `账号接口未授权（HTTP ${probe.self.status}）${selfMessage ? `：${selfMessage}` : '：请核对用户 ID 与当前网页会话。接口未授权不能单独证明网页登录已过期。'}`
         : `未自动找到用户 ID，请补填后交由积分台验证${selfMessage ? `；接口返回：${selfMessage}` : ''}`;
     } else {

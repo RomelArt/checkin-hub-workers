@@ -46,7 +46,7 @@ test('login reward scope is restricted to the exact HTTPS root and configured en
   assert.equal(loginRewardReady(makeAccount()), true);
   for (const changes of [{ panelType: 'generic' }, { loginRewardEnabled: false }, { loginUsername: '' }, { loginPassword: 'plaintext' }, { baseUrl: 'https://anyrouter.top' }]) assert.equal(loginRewardReady(makeAccount(changes)), false);
   assert.throws(() => newApiCheckinPath('https://ps.air-outer.com'), /重新登录/);
-  assert.equal(newApiCheckinPath('https://anyrouter.top'), '/api/user/sign_in');
+  assert.equal(newApiCheckinPath('https://anyrouter.top'), '/api/user/checkin');
   assert.equal(newApiCheckinPath('https://example.com'), '/api/user/checkin');
 });
 

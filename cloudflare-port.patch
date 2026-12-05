@@ -20,7 +20,7 @@
  .DS_Store
 --- a/README.md
 +++ b/README.md
-@@ -1,152 +1,225 @@
+@@ -1,152 +1,235 @@
 -# Checkin Hub
 -
 -把散落在不同 AI/API 站点里的余额、签到和运行状态放到一个地方管理。
@@ -92,14 +92,24 @@
 -需要 Node.js 20+。
 +# Checkin Hub · Cloudflare 免费版适配
 +
-+本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.2.0-cf.1`。
++本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.2.1-cf.1`。
 +
 +- 原项目：https://github.com/fox988r/checkin-hub
 +- 基线提交：`1c5f9549abadbf4e37caa527f75549d23f57b58e`
 +- 上游说明完整保存在 `UPSTREAM_README.md`。
 +- 不包含此前独立实现的 APIHub 程序、页面、存储或管理 Token 方案。
 +
-+## 本次更新：1.2.0-cf.1 / 扩展 1.2.0
++## 本次更新：1.2.1-cf.1 / 扩展 1.2.1
++
++修复新版 AnyRouter 的签到地址与认证指引：公开配置确认签到已开启，当前前端调用 `/api/user/checkin`；服务端和扩展统一采用该地址，移除旧 `/api/user/sign_in` 特例。签到前核验账号身份，只发送一次 POST，失败不切换地址重试。
++
++- 新版网页登录令牌存于内存并自动续期，旧令牌不能作为持久凭据。请在「安全与访问 → 访问令牌」创建供脚本使用的令牌，配置个人资料查看、钱包查看及编辑权限，然后在扩展中验证并导入；不要在聊天中发送令牌。
++- 401 会明确区分「签到前身份验证失败，尚未提交签到」和「签到请求被拒绝」，不回显上游认证响应中的敏感内容。
++- 扩展 1.2.0 已支持手动粘贴访问令牌，其旧按钮名为「验证网页登录」。扩展 1.2.1 更新为访问令牌文案，并修正只读签到探测路径。更新凭据无需先重装扩展。
++- 测试和真实账号结果分别记录于 `verification/anyrouter-1.2.1.md`。真实签到还需要有效令牌，并受站点权限和云端访问条件影响。
++- 保留用户的 Worker 名称 `api`，服务入口为 https://api.donsfables.workers.dev/。
++
++## 上次更新：1.2.0-cf.1 / 扩展 1.2.0
 +
 +修复「林夕」公益站 `k40.shengqainbang.cn` 扫描超时：该站使用 Sub2API，原先的 New API 接口返回 404。新增独立适配器，扩展直接验证 `/api/v1/auth/me` 的 Bearer 登录身份，再只读查询 `/api/v1/check-in/status`。
 +
@@ -852,7 +862,7 @@
  
  ## 安装
  
-@@ -17,18 +27,76 @@
+@@ -17,18 +27,82 @@
  
  ## 使用
  
@@ -901,17 +911,23 @@
 +- HTTP 200 携带 `success: false` 不会再被当作已认证用户；验证网页也不会再被当作确认支持签到的依据。
 +- 这些修复改善识别、诊断和录入，不保证能通过 AnyRouter 的站点防护。扫描在本地成功，也不等于 Cloudflare 上的导入验证与签到一定成功。
 +
-+## AnyRouter 仍返回 invalid access token 时
++## AnyRouter 的访问令牌
 +
-+1. 在 AnyRouter 网页按 F12，打开「网络」，刷新页面后选择网页自己的 `self` 请求。
-+2. 在「请求标头」中复制 `Authorization` 的完整值（通常以 `Bearer ` 开头），不要复制其他请求头。
-+3. 打开扩展并扫描当前站点。在结果的「网页登录 Authorization」密码框粘贴该值，用户 ID 与同一请求的 `New-Api-User` 一致。
-+4. 点击「验证网页登录」。只发送 GET 到该站点，验证成功后才允许按 Bearer 导入；此步骤不会发送给积分台。
++2026-12-05 核对当前站点前端后确认：新版 AnyRouter 的短期网页登录令牌只保存在页面内存中，并由网页自动续期。它不再保存在旧版扫描会读取的 localStorage 字段里。因此「找到登录令牌 0 个」并不代表网页已退出登录；之前复制的短期网页登录 Authorization 也可能很快失效。
++
++需要恢复积分台的账号接口认证时，可使用站点专门提供给脚本的访问令牌；扩展 1.2.0 已支持下列手动验证步骤，无需先升级扩展：
++
++1. 打开 [AnyRouter 安全与访问](https://anyrouter.top/security)，在「访问令牌」区域创建用于积分台的令牌。
++2. 账号接口验证至少需要「个人资料 → 查看」（`profile:read`）权限；有效期按需要选择。已有令牌时先检查是否过期或缺少权限，不必重复创建。
++3. 打开扩展并扫描当前站点。在结果的「访问令牌 Authorization」密码框粘贴访问令牌（也可填写 `Bearer 访问令牌`）；1.2.0 中该输入框名称仍是「网页登录 Authorization」。
++4. 点击「验证访问令牌」（1.2.0 中为「验证网页登录」）。只发送 GET 到该站点，验证成功后才允许按 Bearer 导入；此步骤不会发送给积分台。
 +5. 显示「已登录」后，再点击「加入积分台」。积分台再次验证并加密保存凭据。
 +
-+Authorization 不需要发送到聊天。输入在开始验证时清空，失败时不保留令牌；成功后仅留在当前弹窗内存，关闭弹窗后需重新扫描或填写。若仍为 401，记录认证尝试计数和错误文字即可。
++访问令牌不需要发送到聊天。输入在开始验证时清空，失败时不保留令牌；成功后仅留在当前弹窗内存，关闭弹窗后需重新扫描或填写。若仍为 401/403，记录认证尝试计数和错误文字即可。访问令牌到期或被撤销后需要更新积分台保存的凭据。
 +
-+1.0.4 提供直接使用网页登录凭据的验证入口；尚未确认 AnyRouter 现行前端的自动令牌存储格式，也未验证真实 AnyRouter 导入或签到成功。
++扫描不会刷新登录会话、创建访问令牌或提交签到。网页登录短期令牌和脚本访问令牌是不同用途；账号接口验证成功也不能证明签到接口仍可用，真实账号导入与签到结果需要分别验证。
++
++同日核对当前公开配置，AnyRouter 返回 `checkin_enabled: true`、`turnstile_check: false`，已加载的前端使用标准 `/api/user/checkin` 读取与提交签到。扩展因此移除了旧 `/api/user/sign_in` 特例，只对标准接口发 GET 探测；扫描及令牌验证不会提交签到，也不会用 POST 尝试其他路径。上述证据确认当前站点配置和接口路径，不代表已完成真实账号签到。按标准接口权限，签到状态读取还需 `wallet:read`，实际签到需 `wallet:write`；真实账号权限与执行结果仍以实际验证为准。
 +
 +## 浏览器已登录，但云端导入返回网页
 +
@@ -1006,7 +1022,7 @@
    if (!statusIsPanel && !selfIsUser) {
      const discovery = probe.discovery;
      if (discovery && (discovery.possibleCheckinEndpoints?.length || discovery.possibleBalanceEndpoints?.length)) {
-@@ -107,17 +152,20 @@
+@@ -107,17 +152,23 @@
    result.panelType = 'newapi';
    result.adapter = 'New API Adapter';
    if (!selfIsUser) {
@@ -1016,10 +1032,15 @@
 +      result.error = `账号接口要求核对用户 ID（HTTP ${probe.self.status}）：${selfMessage}`;
 +    } else if ([401, 403].includes(probe.self?.status) || /未登录|登录已?失效|unauthorized|not\s+logged\s+in/i.test(selfMessage)) {
        const triedCandidates = Boolean(probe.candidates?.length);
-       result.status = triedCandidates ? 'unauthenticated' : 'missing-user-id';
-       result.error = triedCandidates
+-      result.status = triedCandidates ? 'unauthenticated' : 'missing-user-id';
+-      result.error = triedCandidates
 -        ? '面板已识别，但当前浏览器登录态无效或已过期'
 -        : '已识别面板，但未自动找到用户 ID（也可能未登录），可手动补填数字 ID';
++      const anyRouter = probe.origin === 'https://anyrouter.top';
++      result.status = anyRouter || triedCandidates ? 'unauthenticated' : 'missing-user-id';
++      result.error = anyRouter
++        ? `AnyRouter 账号接口未授权（HTTP ${probe.self.status}）。新版网页登录令牌仅保存在页面内存中，并会自动续期。请到 AnyRouter「安全与访问 → 访问令牌」创建用于积分台的访问令牌，或核对已有令牌的有效期和权限；将访问令牌填入下方 Authorization，点击验证后再加入积分台。接口未授权不能单独证明网页已退出登录。`
++        : triedCandidates
 +        ? `账号接口未授权（HTTP ${probe.self.status}）${selfMessage ? `：${selfMessage}` : '：请核对用户 ID 与当前网页会话。接口未授权不能单独证明网页登录已过期。'}`
 +        : `未自动找到用户 ID，请补填后交由积分台验证${selfMessage ? `；接口返回：${selfMessage}` : ''}`;
      } else {
@@ -1032,7 +1053,7 @@
      return result;
    }
    result.loggedIn = true;
-@@ -130,17 +178,18 @@
+@@ -130,17 +181,18 @@
      result.importable = true;
    }
    result.balance = formatBalance(selfData.quota, probe.status?.data);
@@ -1055,7 +1076,7 @@
    if (site.status === 'unknown-site') {
      const found = site.discovery || {};
      const parts = [];
-@@ -156,7 +205,7 @@
+@@ -156,7 +208,7 @@
  export function summarizeScan(targets) {
    return {
      total: targets.length,
@@ -1072,7 +1093,7 @@
    "name": "站点积分台 · 收编助手",
 -  "version": "1.0.0",
 -  "description": "把浏览器里已登录的 New API / One API 站点一键扫描并导入自建积分台。只在你主动点击时扫描当前打开的标签页，不读取浏览历史。",
-+  "version": "1.2.0",
++  "version": "1.2.1",
 +  "description": "把浏览器里已登录的 New API / One API / Sub2API 站点一键扫描并导入自建积分台。只在你主动点击时扫描当前打开的标签页，不读取浏览历史。",
    "permissions": ["tabs", "cookies", "scripting", "storage"],
    "host_permissions": ["http://*/*", "https://*/*"],
@@ -1130,7 +1151,7 @@
  async function loadSettings() {
    const stored = await callApi(chrome.storage.local.get.bind(chrome.storage.local), ['hubUrl', 'importToken']);
    $('#hubUrl').value = stored.hubUrl || '';
-@@ -28,11 +36,22 @@
+@@ -28,11 +36,24 @@
    return { hubUrl, importToken };
  }
  
@@ -1145,7 +1166,9 @@
 +  if (limits.expectedOrigin && location.origin !== limits.expectedOrigin) return { origin: location.origin, originMismatch: true };
 +  const manualAuthorization = String(limits.authorization || '').trim().replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '').trim();
 +  if (manualAuthorization && (manualAuthorization.length > 8192 || !/^[A-Za-z0-9._~+\/-]+=*$/.test(manualAuthorization))) {
-+    return { origin: location.origin, inputError: 'Authorization 格式不正确，请只复制请求标头中这一项的完整值（Bearer …）' };
++    return { origin: location.origin, inputError: location.origin === 'https://anyrouter.top'
++      ? '访问令牌格式不正确，请填写完整访问令牌，或 Bearer 加空格再加访问令牌'
++      : 'Authorization 格式不正确，请只复制请求标头中这一项的完整值（Bearer …）' };
 +  }
 +  const requestTimeoutMs = Math.max(1, Number(limits.requestTimeoutMs) || 4000);
 +  const totalTimeoutMs = Math.max(1, Number(limits.totalTimeoutMs) || 18000);
@@ -1156,7 +1179,7 @@
    const storageEntries = () => {
      const collect = store => {
        const entries = [];
-@@ -68,16 +87,66 @@
+@@ -68,16 +89,66 @@
      scan(entries?.sessionStorage);
      return found.slice(0, 5);
    };
@@ -1230,7 +1253,7 @@
    };
    const discoverInPage = async getJSON => {
      const paths = ['/api/user', '/api/user/self', '/api/me', '/api/profile', '/api/account', '/api/points', '/api/balance', '/api/user/points', '/api/user/balance', '/api/checkin/status', '/api/signin/status', '/api/checkin', '/api/user/checkin'];
-@@ -95,62 +164,140 @@
+@@ -95,62 +166,139 @@
      };
      const matches = (keys, hints) => hints.some(hint => keys.has(hint));
      const out = { possibleUserEndpoints: [], possibleBalanceEndpoints: [], possibleCheckinEndpoints: [], notes: ['仅只读 GET 探测，未执行任何写请求'] };
@@ -1346,8 +1369,7 @@
 +    }
 +    self ||= { status: 0, data: null, error: '整站扫描达到时间上限' };
 +    const loginReward = location.origin === 'https://ps.air-outer.com';
-+    const checkinPath = /^https?:\/\/anyrouter\.top(?::\d+)?$/i.test(location.origin) ? '/api/user/sign_in' : '/api/user/checkin';
-+    const checkin = loginReward ? null : await getJSON(checkinPath, authHeaders);
++    const checkin = loginReward ? null : await getJSON('/api/user/checkin', authHeaders);
      // 未识别面板时做通用发现：只读 GET，绝不 POST/PUT/PATCH。
      const looksPanel = status.status === 200 && status.data?.data && typeof status.data.data === 'object'
        && ['system_name', 'version', 'start_time', 'quota_per_unit'].some(key => key in status.data.data);
@@ -1402,7 +1424,7 @@
    } catch (error) {
      return { origin: tab.origin, panelType: 'unsupported', status: 'error', error: `页面探测失败：${error.message}`, loggedIn: false, importable: false, userId: '', balance: null, checkinSupported: null, name: tab.origin };
    }
-@@ -160,14 +307,19 @@
+@@ -160,14 +308,19 @@
    const results = [];
    let active = 0;
    const queue = [...targets];
@@ -1425,7 +1447,7 @@
      }
    }));
    return results;
-@@ -179,8 +331,9 @@
+@@ -179,8 +332,9 @@
  
  function badge(site) {
    if (site.status === 'ok') return '<span class="badge ok">✅ 已登录</span>';
@@ -1437,8 +1459,14 @@
    if (site.status === 'unknown-site') return '<span class="badge warn">⚠️ Unknown Site</span>';
    if (site.status === 'error') return '<span class="badge bad">⚠️ 探测失败</span>';
    return '<span class="badge mute">— 非支持站点</span>';
-@@ -191,14 +344,16 @@
-   $('#results').innerHTML = items.map((site, index) => `
+@@ -188,18 +342,23 @@
+ 
+ function renderResults() {
+   const items = [...scanResults.values()];
+-  $('#results').innerHTML = items.map((site, index) => `
++  $('#results').innerHTML = items.map((site, index) => {
++    const anyRouter = site.origin === 'https://anyrouter.top';
++    return `
      <div class="site" data-origin="${site.origin}">
        <div class="head">
 -        ${site.importable ? `<input type="checkbox" class="pick" data-origin="${site.origin}" checked>` : ''}
@@ -1450,14 +1478,17 @@
        <p class="desc">${escapeHtml(describeSite(site))}</p>
 -      ${site.status === 'missing-user-id' ? `<div class="uid-row">用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.candidates?.[0] || '')}" placeholder="填数字 ID"></div>` : ''}
 -      ${site.error && site.status !== 'missing-user-id' ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
+-    </div>`).join('') || '<p class="hint">还没有扫描结果。</p>';
 +      ${site.loggedIn && site.userId ? `<p class="hint">账号 ID：${escapeHtml(site.userId)} · 同站不同账号分别保存</p>` : ''}
 +      ${site.authDiagnostics ? `<p class="hint">认证探测：仅 Cookie ${Number(site.authDiagnostics.cookieAttempts) || 0} 次 · 找到登录令牌 ${Number(site.authDiagnostics.storedTokens) || 0} 个 · Bearer ${Number(site.authDiagnostics.bearerAttempts) || 0} 次${site.panelType === 'sub2api' ? '' : '（同时携带浏览器 Cookie）'}</p>` : ''}
-+      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">${site.panelType === 'sub2api' ? 'Sub2API 会通过账号接口核对用户 ID。请先重新登录目标网页；也可在下面填写账号请求的 Authorization 再验证。' : '以目标网页 self 请求的 New-Api-User 为准。自动识别失败时，可在下面填写同一请求的 Authorization，再点验证。'}</p><label>网页登录 Authorization（可选）<input class="authorization-input" data-origin="${site.origin}" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer …；只填在此处，无需发到聊天"></label><button class="verify-auth" data-origin="${site.origin}" ${authBusy || scanBusy ? 'disabled' : ''}>验证网页登录</button><p class="hint">仅向当前站点验证，验证成功后再由你点击「加入积分台」。不会保存到扩展设置。</p>` : ''}
++      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">${anyRouter ? '请使用 AnyRouter「安全与访问 → 访问令牌」中的令牌，账号接口验证至少需要「个人资料 → 查看」权限。填写后点击验证，无需复制网页请求中的短期令牌。账号认证通过后，签到能力仍需单独验证。' : site.panelType === 'sub2api' ? 'Sub2API 会通过账号接口核对用户 ID。请先重新登录目标网页；也可在下面填写账号请求的 Authorization 再验证。' : '以目标网页 self 请求的 New-Api-User 为准。自动识别失败时，可在下面填写同一请求的 Authorization，再点验证。'}</p><label>${anyRouter ? '访问令牌 Authorization' : '网页登录 Authorization（可选）'}<input class="authorization-input" data-origin="${site.origin}" type="password" autocomplete="off" spellcheck="false" placeholder="${anyRouter ? '访问令牌或 Bearer …；无需发到聊天' : 'Bearer …；只填在此处，无需发到聊天'}"></label><button class="verify-auth" data-origin="${site.origin}" ${authBusy || scanBusy ? 'disabled' : ''}>${anyRouter ? '验证访问令牌' : '验证网页登录'}</button><p class="hint">仅向当前站点验证，验证成功后再由你点击「加入积分台」。不会保存到扩展设置。</p>` : ''}
 +      ${site.error ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
-     </div>`).join('') || '<p class="hint">还没有扫描结果。</p>';
++    </div>`;
++  }).join('') || '<p class="hint">还没有扫描结果。</p>';
    document.querySelectorAll('.uid-input').forEach(input => {
      input.oninput = () => {
-@@ -209,17 +364,65 @@
+       const site = scanResults.get(input.dataset.origin);
+@@ -209,17 +368,66 @@
        refreshImportButton();
      };
    });
@@ -1488,10 +1519,11 @@
 +async function verifySiteAuthorization(site, authorization = '') {
 +  if (!site || authBusy || scanBusy) return;
 +  const origin = site.origin;
++  const authLabel = origin === 'https://anyrouter.top' ? '访问令牌' : '网页登录';
 +  authBusy = true;
 +  $('#scanCurrent').disabled = true;
 +  $('#scanAll').disabled = true;
-+  $('#importStatus').textContent = '正在验证网页登录（只读）…';
++  $('#importStatus').textContent = `正在验证${authLabel}（只读）…`;
 +  renderResults();
 +  try {
 +    const result = await probeTab(site, settings.hubUrl, site.userId, authorization);
@@ -1499,10 +1531,10 @@
 +    if (result.status === 'error') {
 +      site.error = result.error;
 +    } else scanResults.set(origin, result);
-+    $('#importStatus').textContent = result.loggedIn ? '网页登录验证通过，请勾选后点击「加入积分台」。' : '网页登录验证未通过，请查看下方原因；凭据未导入。';
++    $('#importStatus').textContent = result.loggedIn ? `${authLabel}验证通过，请勾选后点击「加入积分台」。` : `${authLabel}验证未通过，请查看下方原因；凭据未导入。`;
 +  } catch (error) {
 +    site.error = error.message;
-+    $('#importStatus').textContent = '网页登录验证未完成；凭据未导入。';
++    $('#importStatus').textContent = `${authLabel}验证未完成；凭据未导入。`;
 +  } finally {
 +    authorization = '';
 +    authBusy = false;
@@ -1526,7 +1558,7 @@
    if (!settingsReady) $('#importStatus').textContent = '请先在「积分台连接设置」里填写地址与导入 Token。';
  }
  
-@@ -228,38 +431,62 @@
+@@ -228,38 +436,62 @@
  }
  
  async function hubFetch(path, options = {}) {
@@ -1603,7 +1635,7 @@
        site.imported = true;
        scanResults.delete(origin);
      } catch (error) {
-@@ -269,17 +496,25 @@
+@@ -269,17 +501,25 @@
    renderResults();
  }
  
@@ -1631,7 +1663,7 @@
    }
    const { targets } = dedupeOrigins(tabs, settings.hubUrl);
    if (!targets.length) { $('#scanStatus').textContent = '没有可扫描的 http/https 标签页。'; renderResults(); return; }
-@@ -287,8 +522,16 @@
+@@ -287,8 +527,16 @@
    const sites = await scan(targets);
    for (const site of sites) scanResults.set(site.origin, site);
    const okCount = sites.filter(site => site.status === 'ok').length;
@@ -1650,7 +1682,7 @@
  }
  
  $('#saveSettings').onclick = async () => {
-@@ -301,6 +544,7 @@
+@@ -301,6 +549,7 @@
  $('#importBtn').onclick = importSelected;
  
  (async () => {
@@ -1901,7 +1933,7 @@
 +    if (url.pathname === '/balance') return Response.json({ balance: 12.5 });
 +    if (url.pathname === '/checkin' && request.method === 'POST') { remoteCheckins++; return Response.json({ success: true, message: '签到成功' }); }
 +    if (url.pathname === '/api/user/self') return Response.json({ success: true, data: { id: Number(identity.id), quota: identity.quota } });
-+    if (url.pathname === (url.hostname === 'anyrouter.top' ? '/api/user/sign_in' : '/api/user/checkin')) {
++    if (url.pathname === '/api/user/checkin') {
 +      if (request.method === 'POST') remoteCheckins++;
 +      return Response.json({ success: true, message: request.method === 'POST' ? '签到成功' : 'checkin supported', data: {} });
 +    }
@@ -2053,7 +2085,7 @@
 +  const beforeAnyrouterRequests = remoteRequests.length;
 +  const anyrouterResponse = await mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: { authorization: `Bearer ${rotated.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'AnyRouter 协议夹具', baseUrl: 'https://anyrouter.top', panelType: 'newapi', userId: '123', authType: 'bearer', credential: 'fixture-workers-access-token', browserCookie: 'acw_tc=fixture-workers-clearance', browserUserAgent: 'Fixture Workers Browser/1.0' }) });
 +  const anyrouterImported = await anyrouterResponse.json();
-+  check(anyrouterResponse.ok && anyrouterImported.verification.checkinSupported === true && remoteCheckins === beforeAnyrouter, 'AnyRouter import verifies Bearer and probes sign_in without a write');
++  check(anyrouterResponse.ok && anyrouterImported.verification.checkinSupported === true && remoteCheckins === beforeAnyrouter, 'AnyRouter import verifies Bearer and probes checkin without a write');
 +  const handshakeRequests = anyRouterRequestsSince(beforeAnyrouterRequests);
 +  check(handshakeRequests.every(request => request.method === 'GET') && handshakeRequests[0].path === '/api/status' && handshakeRequests[1].path === '/api/status' && !handshakeRequests[0].cookie.includes('acw_sc__v2=') && handshakeRequests[1].cookie.includes(`acw_sc__v2=${anyrouterChallengeValue}`), 'AnyRouter import resolves one known read-only challenge before verification');
 +  const combinedState = (await raw.exec('SELECT value FROM hub_state ORDER BY id')).map(row => row.value).join('');
@@ -2065,13 +2097,13 @@
 +  anyrouterClearance = 'fixture-workers-renewed-clearance';
 +  const beforeCombinedCheckin = remoteRequests.length;
 +  const combinedCheckin = await json(`/api/accounts/${anyrouterImported.account.id}/checkin`, 'POST');
-+  check(combinedCheckin.lastCheckinStatus === 'ok' && remoteCheckins === beforeAnyrouter + 1, 'AnyRouter browser Cookie and User-Agent survive eviction for one sign_in POST');
-+  check(JSON.stringify(anyRouterRequestsSince(beforeCombinedCheckin).slice(0, 3).map(request => [request.method, request.path])) === JSON.stringify([['GET', '/api/user/self'], ['GET', '/api/user/self'], ['POST', '/api/user/sign_in']]), 'expired AnyRouter clearance is renewed by two self GETs before one POST');
++  check(combinedCheckin.lastCheckinStatus === 'ok' && remoteCheckins === beforeAnyrouter + 1, 'AnyRouter browser Cookie and User-Agent survive eviction for one checkin POST');
++  check(JSON.stringify(anyRouterRequestsSince(beforeCombinedCheckin).slice(0, 3).map(request => [request.method, request.path])) === JSON.stringify([['GET', '/api/user/self'], ['GET', '/api/user/self'], ['POST', '/api/user/checkin']]), 'expired AnyRouter clearance is renewed by two self GETs before one POST');
 +  check(combinedCheckin.hasBrowserCookie && !('browserCookie' in combinedCheckin) && !('credential' in combinedCheckin), 'account action masks supplemental and primary credentials');
 +  const combinedView = (await json('/api/dashboard')).accounts.find(account => account.id === anyrouterImported.account.id);
 +  check(combinedView.hasBrowserCookie && !('browserCookie' in combinedView), 'dashboard masks supplemental browser Cookie');
 +  check(remoteRequests.filter(request => request.host === 'anyrouter.top' && request.path === '/api/status').every(request => request.cookie.includes('acw_tc=') && request.userAgent === 'Fixture Workers Browser/1.0' && !request.authorization), 'same-origin public metadata carries browser session but no Bearer token');
-+  check(remoteRequests.filter(request => request.host === 'anyrouter.top' && request.method === 'POST').every(request => request.path === '/api/user/sign_in'), 'AnyRouter never posts to the standard checkin route');
++  check(remoteRequests.filter(request => request.host === 'anyrouter.top' && request.method === 'POST').every(request => request.path === '/api/user/checkin'), 'AnyRouter posts only to the current checkin route, never the retired sign_in route');
 +  await mf.unsafeEvictDurableObject('checkin-hub-workers-test', 'CheckinHub', { name: 'main' });
 +  const beforeRenewedPoll = remoteRequests.length;
 +  check((await json(`/api/accounts/${anyrouterImported.account.id}/poll`, 'POST')).lastStatus === 'ok' && anyRouterRequestsSince(beforeRenewedPoll).every(request => request.cookie.includes(`acw_tc=${anyrouterClearance}`)), 'runAccount persists renewed clearance across Durable Object eviction');
@@ -2513,7 +2545,7 @@
 -  "name": "site-points-hub",
 -  "version": "1.0.0",
 +  "name": "checkin-hub-workers",
-+  "version": "1.2.0-cf.1",
++  "version": "1.2.1-cf.1",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -2521,7 +2553,7 @@
 -      "name": "site-points-hub",
 -      "version": "1.0.0",
 +      "name": "checkin-hub-workers",
-+      "version": "1.2.0-cf.1",
++      "version": "1.2.1-cf.1",
        "dependencies": {
          "express": "^5.1.0"
        },
@@ -4686,7 +4718,7 @@
 -  "name": "checkin-hub",
 -  "version": "1.0.0",
 +  "name": "checkin-hub-workers",
-+  "version": "1.2.0-cf.1",
++  "version": "1.2.1-cf.1",
    "private": true,
    "type": "module",
    "repository": {
@@ -5398,9 +5430,9 @@
 +}
 --- /dev/null
 +++ b/src/newApiProtocol.js
-@@ -0,0 +1,22 @@
-+// AnyRouter uses a distinct check-in route. Restrict this compatibility rule to
-+// its exact public hostname; arbitrary imported sites keep the New API route.
+@@ -0,0 +1,19 @@
++// Login-reward sites use their login flow; New API sites use the standard
++// check-in route, including the current AnyRouter deployment.
 +export function isLoginRewardSite(baseUrl) {
 +  try {
 +    const url = new URL(baseUrl);
@@ -5416,9 +5448,6 @@
 +
 +export function newApiCheckinPath(baseUrl) {
 +  if (isLoginRewardSite(baseUrl)) throw new Error('该站点通过重新登录领取每日奖励，不支持普通签到接口');
-+  try {
-+    if (new URL(baseUrl).hostname === 'anyrouter.top') return '/api/user/sign_in';
-+  } catch {}
 +  return '/api/user/checkin';
 +}
 --- a/src/runner.js
@@ -5436,7 +5465,7 @@
  
  const accountRunQueues = new Map();
  
-@@ -93,25 +97,80 @@
+@@ -93,25 +97,92 @@
    return /text\/html/i.test(contentType) || /^\s*(?:<!doctype\s+html|<html\b)/i.test(String(text));
  }
  
@@ -5474,14 +5503,23 @@
 +  };
 +}
 +
++function anyRouterAuthenticationError(status, isCheckin) {
++  const stage = isCheckin ? '签到请求被拒绝' : '账号身份验证失败';
++  return new Error(`Any Router ${stage} (HTTP ${status})：积分台登录已失效，保存的会话或访问令牌可能已过期、撤销或不被站点接受。请更新积分台凭据；持久访问可在站点“安全与访问 → 访问令牌”创建 PAT 后配置到积分台。签到是否可用仍取决于站点接口和令牌权限。`);
++}
++
  export async function call(account, endpoint, method, panelType = 'generic', retried = false) {
    const url = await safeUrl(account.baseUrl, endpoint);
 +  const requestMethod = String(method || 'GET').toUpperCase();
 +  const anyRouterSession = ['newapi', 'public'].includes(panelType) && isAnyRouterRequest(account, url);
-+  if (anyRouterSession && requestMethod === 'POST' && url.pathname === '/api/user/sign_in') {
-+    const self = await call(account, '/api/user/self', 'GET', 'newapi');
++  const anyRouterCheckin = anyRouterSession && requestMethod === 'POST' && url.pathname === '/api/user/checkin';
++  const anyRouterAuthRequest = anyRouterSession && panelType === 'newapi' && (url.pathname === '/api/user/self' || anyRouterCheckin);
++  if (anyRouterCheckin) {
++    let self;
++    try { self = await call(account, '/api/user/self', 'GET', 'newapi'); }
++    catch (error) { throw new Error(`签到前身份验证失败，尚未提交签到：${error.message}`); }
 +    if (self?.success !== true || !self.data || String(self.data.id || '') !== String(account.userId || '') || !account.userId || readRemainingQuota(self) === undefined || isExpiredAuthentication(200, self)) {
-+      throw new Error('签到前登录验证未通过，未发送签到请求');
++      throw new Error('签到前身份验证失败，尚未提交签到：账号身份或余额信息未通过验证');
 +    }
 +  }
    const headers = {
@@ -5519,19 +5557,24 @@
 +      text = await response.text();
 +    }
 +  }
++  // Authentication failures may echo submitted credentials. Use a fixed message
++  // and identify whether the failed request was profile verification or check-in.
++  if (anyRouterAuthRequest && response.status === 401) throw anyRouterAuthenticationError(response.status, anyRouterCheckin);
    let data;
    try { data = JSON.parse(text); } catch {
      const html = isHtmlResponse(text, response.headers.get('content-type') || '');
-@@ -119,7 +178,7 @@
+@@ -119,14 +190,19 @@
      if ((html || loginRedirect) && !retried && panelType === 'generic' && await refreshBearer(account)) {
        return call(account, endpoint, method, panelType, true);
      }
 -    throw new Error(html ? `接口返回网页而不是 JSON (HTTP ${response.status})` : loginRedirect ? `接口重定向到登录页面 (HTTP ${response.status})` : text.slice(0, 200) || `接口没有返回 JSON (HTTP ${response.status})`);
+-  }
 +    throw new Error(html ? htmlResponseMessage(text, response.status) : loginRedirect ? `接口重定向到登录页面 (HTTP ${response.status})` : text.slice(0, 200) || `接口没有返回 JSON (HTTP ${response.status})`);
-   }
++  }
++  if (anyRouterAuthRequest && response.ok && isExpiredAuthentication(response.status, data)) throw anyRouterAuthenticationError(response.status, anyRouterCheckin);
    if (isExpiredAuthentication(response.status, data) && !retried && panelType === 'generic' && await refreshBearer(account)) {
      return call(account, endpoint, method, panelType, true);
-@@ -127,6 +186,10 @@
+   }
    if (!response.ok) {
      const message = data?.error?.message || data?.error || data?.message || data?.msg;
      throw new Error(message ? `${message} (HTTP ${response.status})` : `HTTP ${response.status}`);
@@ -5542,7 +5585,7 @@
    }
    return data;
  }
-@@ -436,6 +499,10 @@
+@@ -436,6 +512,10 @@
    if (!account || !account.enabled) throw new Error('账户不存在或已停用');
    const originalCredential = account.credential;
    const originalRefreshCookie = account.refreshCookie;
@@ -5553,7 +5596,7 @@
    const previousBalanceRaw = account.balanceRaw;
    const startedAt = new Date().toISOString();
    let run;
-@@ -450,7 +517,7 @@
+@@ -450,7 +530,7 @@
          billing: 'call', price: account.modelPrice.price, priceUnit: account.modelPrice.priceUnit
        });
      }
@@ -5562,7 +5605,7 @@
      account.adapterId = adapter.id;
      account.lastStatus = 'ok';
      account.lastError = '';
-@@ -472,6 +539,11 @@
+@@ -472,6 +552,11 @@
      account.lastError = error.message;
      account.lastErrorKind = kind;
      account.lastCheckedAt = new Date().toISOString();
@@ -5574,7 +5617,7 @@
      const streak = (failureStreaks.get(id) || 0) + 1;
      failureStreaks.set(id, streak);
      run = { id: crypto.randomUUID(), accountId: id, action, status: 'error', errorKind: kind, message: error.message, startedAt };
-@@ -481,7 +553,8 @@
+@@ -481,7 +566,8 @@
    }
    return mutateStore(latest => {
      const saved = latest.accounts.find(x => x.id === id);
@@ -5584,7 +5627,7 @@
        for (const field of ['balance', 'balanceRaw', 'quotaPerUnit', 'detectedType', 'adapterId', 'lastStatus', 'lastError', 'lastErrorKind', 'lastCheckedAt', 'lastCheckinAt', 'lastCheckinStatus', 'lastCheckinMessage']) {
          if (Object.hasOwn(account, field)) saved[field] = account[field];
        }
-@@ -490,8 +563,15 @@
+@@ -490,8 +576,15 @@
            billing: 'call', price: saved.modelPrice.price, priceUnit: saved.modelPrice.priceUnit
          });
        }
@@ -5602,7 +5645,7 @@
      }
      latest.runs.unshift(run);
      latest.runs = latest.runs.slice(0, 5000);
-@@ -510,7 +590,7 @@
+@@ -510,7 +603,7 @@
  
  export async function runAll(action = 'poll') {
    const db = readStore();
@@ -5834,7 +5877,7 @@
 --- /dev/null
 +++ b/src/version.js
 @@ -0,0 +1 @@
-+export const APP_VERSION = '1.2.0-cf.1';
++export const APP_VERSION = '1.2.1-cf.1';
 --- /dev/null
 +++ b/test/accountAuth.test.js
 @@ -0,0 +1,169 @@
@@ -6106,7 +6149,7 @@
  after(() => { globalThis.fetch = realFetch; });
 --- /dev/null
 +++ b/test/anyRouterRequests.test.js
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,173 @@
 +import test, { after } from 'node:test';
 +import assert from 'node:assert/strict';
 +import fs from 'node:fs';
@@ -6188,26 +6231,78 @@
 +  }
 +});
 +
-+test('AnyRouter establishes and validates a session with GET before exactly one sign-in POST', async () => {
++test('AnyRouter establishes and validates a session with GET before exactly one check-in POST', async () => {
 +  const account = makeAccount();
 +  const requests = setUpstream((request, count) => count === 1 ? challengeResponse() : Response.json(request.method === 'GET' ? selfData : { success: true, message: '签到成功' }));
-+  await call(account, '/api/user/sign_in', 'POST', 'newapi');
-+  assert.deepEqual(requests.map(request => [request.method, request.url.pathname]), [['GET', '/api/user/self'], ['GET', '/api/user/self'], ['POST', '/api/user/sign_in']]);
++  await call(account, '/api/user/checkin', 'POST', 'newapi');
++  assert.deepEqual(requests.map(request => [request.method, request.url.pathname]), [['GET', '/api/user/self'], ['GET', '/api/user/self'], ['POST', '/api/user/checkin']]);
 +  assert.equal(requests[2].headers.get('cookie'), requests[1].headers.get('cookie'));
 +});
 +
-+test('AnyRouter never sends sign-in after failed or mismatched account verification', async () => {
++test('AnyRouter never sends check-in after failed or mismatched account verification', async () => {
 +  for (const data of [{ success: false, message: 'invalid access token' }, { success: true, data: {} }, { success: true, data: { id: 99, quota: 1000000 } }, { success: true, data: { id: 42 } }]) {
 +    const requests = setUpstream(() => Response.json(data));
-+    await assert.rejects(() => call(makeAccount(), '/api/user/sign_in', 'POST', 'newapi'), /签到前登录验证未通过/);
++    await assert.rejects(() => call(makeAccount(), '/api/user/checkin', 'POST', 'newapi'), /签到前身份验证失败，尚未提交签到/);
 +    assert.equal(requests.length, 1);
 +    assert.equal(requests[0].method, 'GET');
 +  }
 +});
 +
++test('AnyRouter expired profile credentials explain persistent access without leaking upstream content', async () => {
++  for (const status of [200, 401]) {
++    const account = makeAccount({ id: `anyrouter-expired-profile-${status}` });
++    mutateStore(db => { db.accounts.push(account); });
++    const requests = setUpstream(request => request.url.pathname === '/api/status'
++      ? Response.json({ success: true, data: {} })
++      : Response.json({ success: false, message: 'Unauthorized fixture-anyrouter-token session=fixture-browser' }, { status }));
++    const result = await runAccount(account.id, 'poll');
++    assert.equal(result.lastStatus, 'error');
++    assert.equal(result.lastErrorKind, 'auth_expired');
++    assert.match(result.lastError, /账号身份验证失败/);
++    assert.match(result.lastError, /会话或访问令牌可能已过期/);
++    assert.match(result.lastError, /安全与访问 → 访问令牌.*PAT/);
++    assert.match(result.lastError, /签到是否可用仍取决于站点接口和令牌权限/);
++    assert.ok(!result.lastError.includes('fixture-anyrouter-token'));
++    assert.ok(!result.lastError.includes('fixture-browser'));
++    assert.ok(!result.lastError.includes('尚未提交签到'));
++    assert.ok(requests.every(request => request.method === 'GET'));
++  }
++});
++
++test('AnyRouter preflight 401 prevents check-in while a check-in 401 identifies the actual POST', async () => {
++  for (const preflightFails of [true, false]) {
++    const requests = setUpstream(request => !preflightFails && request.method === 'GET'
++      ? Response.json(selfData)
++      : new Response('Unauthorized fixture-anyrouter-token', { status: 401 }));
++    await assert.rejects(() => call(makeAccount(), '/api/user/checkin', 'POST', 'newapi'), error => {
++      assert.match(error.message, /HTTP 401/);
++      assert.ok(!error.message.includes('fixture-anyrouter-token'));
++      if (preflightFails) assert.match(error.message, /签到前身份验证失败，尚未提交签到/);
++      else {
++        assert.match(error.message, /签到请求被拒绝/);
++        assert.ok(!error.message.includes('尚未提交签到'));
++      }
++      return true;
++    });
++    assert.deepEqual(requests.map(request => [request.method, request.url.pathname]), preflightFails
++      ? [['GET', '/api/user/self']]
++      : [['GET', '/api/user/self'], ['POST', '/api/user/checkin']]);
++  }
++});
++
++test('AnyRouter scoped auth guidance does not replace permission failures or other sites errors', async () => {
++  for (const [baseUrl, status] of [['https://anyrouter.top', 403], ['https://other.example.com', 401]]) {
++    setUpstream(() => Response.json({ success: false, message: 'Permission denied' }, { status }));
++    await assert.rejects(() => call(makeAccount({ baseUrl }), '/api/user/self', 'GET', 'newapi'), error => {
++      assert.equal(error.message, `Permission denied (HTTP ${status})`);
++      return true;
++    });
++  }
++});
++
 +test('AnyRouter POST verification pages are never retried', async () => {
 +  const requests = setUpstream(request => request.method === 'GET' ? Response.json(selfData) : challengeResponse());
-+  await assert.rejects(() => call(makeAccount(), '/api/user/sign_in', 'POST', 'newapi'), /目标站点返回访问验证页/);
++  await assert.rejects(() => call(makeAccount(), '/api/user/checkin', 'POST', 'newapi'), /目标站点返回访问验证页/);
 +  assert.deepEqual(requests.map(request => request.method), ['GET', 'POST']);
 +});
 +
@@ -6725,7 +6820,7 @@
 +});
 --- a/test/detector.test.js
 +++ b/test/detector.test.js
-@@ -71,13 +71,14 @@
+@@ -71,13 +71,44 @@
    assert.match(describeSite(site), /未自动找到用户 ID/);
  });
  
@@ -6739,10 +6834,40 @@
 -  assert.match(describeSite(site), /未登录或登录已过期/);
 +  assert.match(describeSite(site), /接口未授权/);
 +  assert.doesNotMatch(describeSite(site), /登录已过期/);
++});
++
++test('AnyRouter authorization failures direct users to scoped access tokens without exposing response echoes', () => {
++  for (const candidates of [[], ['42']]) {
++    const site = detectSite({ origin: 'https://anyrouter.top', title: 'Any Router', status: statusOk,
++      self: { status: 401, data: { message: 'Unauthorized, invalid access token fixture-private-token' } }, candidates });
++    assert.equal(site.status, 'unauthenticated');
++    assert.equal(site.importable, false);
++    assert.match(site.error, /安全与访问 → 访问令牌/);
++    assert.match(site.error, /Authorization.*验证.*加入积分台/);
++    assert.match(site.error, /HTTP 401/);
++    assert.doesNotMatch(site.error, /fixture-private-token|登录已过期|重新登录|刷新网页/);
++    assert.match(describeSite(site), /接口未授权/);
++  }
++});
++
++test('AnyRouter access-token guidance stays on its exact HTTPS origin and preserves identity correction', () => {
++  for (const origin of ['https://anyrouter.top.example', 'http://anyrouter.top', 'https://anyrouter.top:444', 'https://other.example']) {
++    const site = detectSite({ origin, title: 'Any Router', status: statusOk,
++      self: { status: 401, data: { message: 'Unauthorized' } }, candidates: ['42'] });
++    assert.doesNotMatch(site.error, /安全与访问|页面内存/);
++  }
++  const mismatch = detectSite({ origin: 'https://anyrouter.top', title: 'Any Router', status: statusOk,
++    self: { status: 403, data: { message: 'New-Api-User 用户 ID 不匹配' } }, candidates: ['42'] });
++  assert.equal(mismatch.status, 'missing-user-id');
++  assert.match(mismatch.error, /用户 ID 不匹配/);
++  assert.doesNotMatch(mismatch.error, /访问令牌/);
++  const loggedIn = detectSite({ origin: 'https://anyrouter.top', title: 'Any Router', status: statusOk, self: selfOk });
++  assert.equal(loggedIn.status, 'ok');
++  assert.equal(loggedIn.error, '');
  });
  
  test('marks non-panel sites as unsupported', () => {
-@@ -139,3 +140,83 @@
+@@ -139,3 +170,83 @@
    assert.equal(site.status, 'unsupported');
    assert.match(describeSite(site), /非支持站点/);
  });
@@ -6828,7 +6953,7 @@
 +});
 --- /dev/null
 +++ b/test/extensionScan.test.js
-@@ -0,0 +1,916 @@
+@@ -0,0 +1,945 @@
 +import test from 'node:test';
 +import assert from 'node:assert/strict';
 +import fs from 'node:fs';
@@ -7215,7 +7340,7 @@
 +  assert.ok(headers.every(header => !header.authorization));
 +});
 +
-+test('AnyRouter scan only GETs sign_in and does not trigger a real check-in', async () => {
++test('AnyRouter scan only GETs standard checkin and does not trigger a real check-in', async () => {
 +  const paths = [];
 +  const probe = makeProbe(async (path, options) => {
 +    assert.equal(options.method, 'GET');
@@ -7225,7 +7350,7 @@
 +    return response({}, 405);
 +  }, {}, 'https://anyrouter.top');
 +  await probe('https://hub.example');
-+  assert.deepEqual(paths, ['/api/status', '/api/user/self', '/api/user/sign_in']);
++  assert.deepEqual(paths, ['/api/status', '/api/user/self', '/api/user/checkin']);
 +});
 +
 +test('Bearer import preserves browser Cookie and user agent only in the configured hub payload', async () => {
@@ -7534,6 +7659,35 @@
 +  assert.deepEqual(JSON.parse(JSON.stringify(result.authDiagnostics)), { storedTokens: 0, cookieAttempts: 1, bearerAttempts: 0, manual: false });
 +});
 +
++test('AnyRouter asks for a scoped access token only on its exact HTTPS origin', async () => {
++  for (const origin of ['https://anyrouter.top', 'https://anyrouter.top.example', 'http://anyrouter.top', 'https://anyrouter.top:444']) {
++    const popup = await makePopup({
++      query(_filter, callback) { callback([{ id: 7, url: `${origin}/security` }]); },
++      inject(request, callback) {
++        callback([{ result: request.args[1].authorization
++          ? { ...fixture, origin, authType: 'bearer', authCredential: 'nap_fixture_access_token' }
++          : { ...fixture, origin, self: { status: 401, data: { message: 'Unauthorized' } } } }]);
++      }
++    });
++    await popup.runScan('current');
++    const html = popup.node('#results').innerHTML;
++    if (origin !== 'https://anyrouter.top') {
++      assert.match(html, /网页登录 Authorization/);
++      assert.doesNotMatch(html, /验证访问令牌|个人资料 → 查看/);
++      continue;
++    }
++    assert.match(html, /访问令牌 Authorization/);
++    assert.match(html, /验证访问令牌/);
++    assert.match(html, /个人资料 → 查看/);
++    assert.doesNotMatch(html, /以目标网页 self 请求|填写同一请求的 Authorization/);
++    await popup.verifySiteAuthorization(popup.getResults()[0], 'nap_fixture_access_token');
++    assert.equal(popup.getResults()[0].importable, true);
++    assert.match(popup.node('#importStatus').textContent, /访问令牌验证通过/);
++    assert.ok(!popup.node('#results').innerHTML.includes('nap_fixture_access_token'));
++    assert.equal(popup.calls.stored.length, 0);
++  }
++});
++
 +test('manual verification is read-only, blocks overlapping actions, and makes successful login selectable', async () => {
 +  let completeVerification, hubRequests = 0, injected;
 +  const popup = await makePopup({
@@ -7801,7 +7955,7 @@
 +  assert.equal(loginRewardReady(makeAccount()), true);
 +  for (const changes of [{ panelType: 'generic' }, { loginRewardEnabled: false }, { loginUsername: '' }, { loginPassword: 'plaintext' }, { baseUrl: 'https://anyrouter.top' }]) assert.equal(loginRewardReady(makeAccount(changes)), false);
 +  assert.throws(() => newApiCheckinPath('https://ps.air-outer.com'), /重新登录/);
-+  assert.equal(newApiCheckinPath('https://anyrouter.top'), '/api/user/sign_in');
++  assert.equal(newApiCheckinPath('https://anyrouter.top'), '/api/user/checkin');
 +  assert.equal(newApiCheckinPath('https://example.com'), '/api/user/checkin');
 +});
 +
@@ -7978,28 +8132,28 @@
 +await import('../src/runner.js');
 +const newApi = (await import('../adapters/new-api.js')).default;
 +
-+test('AnyRouter check-in routing matches only its exact hostname', () => {
-+  assert.equal(newApiCheckinPath('https://anyrouter.top'), '/api/user/sign_in');
-+  assert.equal(newApiCheckinPath('https://ANYROUTER.TOP/console'), '/api/user/sign_in');
++test('AnyRouter uses the current standard New API check-in route', () => {
++  assert.equal(newApiCheckinPath('https://anyrouter.top'), '/api/user/checkin');
++  assert.equal(newApiCheckinPath('https://ANYROUTER.TOP/console'), '/api/user/checkin');
 +  for (const url of ['https://example.com', 'https://anyrouter.top.example.com', 'https://api.anyrouter.top', 'https://evilanyrouter.top', 'https://anyrouter.top@evil.example', 'invalid']) {
 +    assert.equal(newApiCheckinPath(url), '/api/user/checkin', url);
 +  }
 +});
 +
-+test('AnyRouter probes remain read-only and check-in sends exactly one POST to sign_in', async () => {
++test('AnyRouter probes remain read-only and check-in sends exactly one POST to checkin', async () => {
 +  const requests = [];
 +  const ctx = {
 +    baseUrl: 'https://anyrouter.top', userId: '42',
 +    async fetchJson(path, options = {}) {
 +      requests.push({ path, method: options.method || 'GET', headers: options.headers });
-+      return { status: 200, data: { success: true, message: '签到成功' } };
++      return { status: 200, data: options.method === 'POST' ? { success: true, message: '签到成功' } : { success: true, data: { enabled: true, min_quota: 1, max_quota: 2, stats: {} } } };
 +    }
 +  };
 +  assert.equal((await newApi.getCheckinStatus(ctx)).supported, true);
-+  assert.deepEqual(requests, [{ path: '/api/user/sign_in', method: 'GET', headers: { 'new-api-user': '42' } }]);
++  assert.deepEqual(requests, [{ path: '/api/user/checkin', method: 'GET', headers: { 'new-api-user': '42' } }]);
 +  assert.equal((await newApi.checkin(ctx)).status, 'ok');
 +  assert.equal(requests.length, 2);
-+  assert.deepEqual(requests[1], { path: '/api/user/sign_in', method: 'POST', headers: { 'new-api-user': '42' } });
++  assert.deepEqual(requests[1], { path: '/api/user/checkin', method: 'POST', headers: { 'new-api-user': '42' } });
 +});
 +
 +test('failed AnyRouter writes never fall back to another check-in endpoint', async () => {
@@ -8009,7 +8163,7 @@
 +    return { status: 403, data: { success: false, message: 'Unauthorized' } };
 +  } };
 +  await assert.rejects(newApi.checkin(ctx), /Unauthorized/);
-+  assert.deepEqual(requests, [{ path: '/api/user/sign_in', method: 'POST' }]);
++  assert.deepEqual(requests, [{ path: '/api/user/checkin', method: 'POST' }]);
 +});
 --- /dev/null
 +++ b/test/sub2api.test.js
@@ -8272,7 +8426,7 @@
 @@ -0,0 +1,25 @@
 +{
 +  "$schema": "node_modules/wrangler/config-schema.json",
-+  "name": "checkin-hub-workers",
++  "name": "api",
 +  "main": "cf/worker.js",
 +  "compatibility_date": "2026-12-05",
 +  "compatibility_flags": ["nodejs_compat"],

@@ -81,6 +81,36 @@ test('reports interface authorization failure without claiming the browser login
   assert.doesNotMatch(describeSite(site), /登录已过期/);
 });
 
+test('AnyRouter authorization failures direct users to scoped access tokens without exposing response echoes', () => {
+  for (const candidates of [[], ['42']]) {
+    const site = detectSite({ origin: 'https://anyrouter.top', title: 'Any Router', status: statusOk,
+      self: { status: 401, data: { message: 'Unauthorized, invalid access token fixture-private-token' } }, candidates });
+    assert.equal(site.status, 'unauthenticated');
+    assert.equal(site.importable, false);
+    assert.match(site.error, /安全与访问 → 访问令牌/);
+    assert.match(site.error, /Authorization.*验证.*加入积分台/);
+    assert.match(site.error, /HTTP 401/);
+    assert.doesNotMatch(site.error, /fixture-private-token|登录已过期|重新登录|刷新网页/);
+    assert.match(describeSite(site), /接口未授权/);
+  }
+});
+
+test('AnyRouter access-token guidance stays on its exact HTTPS origin and preserves identity correction', () => {
+  for (const origin of ['https://anyrouter.top.example', 'http://anyrouter.top', 'https://anyrouter.top:444', 'https://other.example']) {
+    const site = detectSite({ origin, title: 'Any Router', status: statusOk,
+      self: { status: 401, data: { message: 'Unauthorized' } }, candidates: ['42'] });
+    assert.doesNotMatch(site.error, /安全与访问|页面内存/);
+  }
+  const mismatch = detectSite({ origin: 'https://anyrouter.top', title: 'Any Router', status: statusOk,
+    self: { status: 403, data: { message: 'New-Api-User 用户 ID 不匹配' } }, candidates: ['42'] });
+  assert.equal(mismatch.status, 'missing-user-id');
+  assert.match(mismatch.error, /用户 ID 不匹配/);
+  assert.doesNotMatch(mismatch.error, /访问令牌/);
+  const loggedIn = detectSite({ origin: 'https://anyrouter.top', title: 'Any Router', status: statusOk, self: selfOk });
+  assert.equal(loggedIn.status, 'ok');
+  assert.equal(loggedIn.error, '');
+});
+
 test('marks non-panel sites as unsupported', () => {
   const site = detectSite({
     origin: 'https://blog.example.com', title: '我的博客',

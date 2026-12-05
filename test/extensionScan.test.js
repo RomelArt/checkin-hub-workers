@@ -384,7 +384,7 @@ test('working Cookie login takes priority over a stale stored access token', asy
   assert.ok(headers.every(header => !header.authorization));
 });
 
-test('AnyRouter scan only GETs sign_in and does not trigger a real check-in', async () => {
+test('AnyRouter scan only GETs standard checkin and does not trigger a real check-in', async () => {
   const paths = [];
   const probe = makeProbe(async (path, options) => {
     assert.equal(options.method, 'GET');
@@ -394,7 +394,7 @@ test('AnyRouter scan only GETs sign_in and does not trigger a real check-in', as
     return response({}, 405);
   }, {}, 'https://anyrouter.top');
   await probe('https://hub.example');
-  assert.deepEqual(paths, ['/api/status', '/api/user/self', '/api/user/sign_in']);
+  assert.deepEqual(paths, ['/api/status', '/api/user/self', '/api/user/checkin']);
 });
 
 test('Bearer import preserves browser Cookie and user agent only in the configured hub payload', async () => {
@@ -701,6 +701,35 @@ test('safe automatic diagnostics distinguish no stored login token from a reject
     : response({ success: false, message: 'Unauthorized, invalid access token' }, 401));
   const result = await probe('https://hub.example', { expectedOrigin: fixture.origin });
   assert.deepEqual(JSON.parse(JSON.stringify(result.authDiagnostics)), { storedTokens: 0, cookieAttempts: 1, bearerAttempts: 0, manual: false });
+});
+
+test('AnyRouter asks for a scoped access token only on its exact HTTPS origin', async () => {
+  for (const origin of ['https://anyrouter.top', 'https://anyrouter.top.example', 'http://anyrouter.top', 'https://anyrouter.top:444']) {
+    const popup = await makePopup({
+      query(_filter, callback) { callback([{ id: 7, url: `${origin}/security` }]); },
+      inject(request, callback) {
+        callback([{ result: request.args[1].authorization
+          ? { ...fixture, origin, authType: 'bearer', authCredential: 'nap_fixture_access_token' }
+          : { ...fixture, origin, self: { status: 401, data: { message: 'Unauthorized' } } } }]);
+      }
+    });
+    await popup.runScan('current');
+    const html = popup.node('#results').innerHTML;
+    if (origin !== 'https://anyrouter.top') {
+      assert.match(html, /网页登录 Authorization/);
+      assert.doesNotMatch(html, /验证访问令牌|个人资料 → 查看/);
+      continue;
+    }
+    assert.match(html, /访问令牌 Authorization/);
+    assert.match(html, /验证访问令牌/);
+    assert.match(html, /个人资料 → 查看/);
+    assert.doesNotMatch(html, /以目标网页 self 请求|填写同一请求的 Authorization/);
+    await popup.verifySiteAuthorization(popup.getResults()[0], 'nap_fixture_access_token');
+    assert.equal(popup.getResults()[0].importable, true);
+    assert.match(popup.node('#importStatus').textContent, /访问令牌验证通过/);
+    assert.ok(!popup.node('#results').innerHTML.includes('nap_fixture_access_token'));
+    assert.equal(popup.calls.stored.length, 0);
+  }
 });
 
 test('manual verification is read-only, blocks overlapping actions, and makes successful login selectable', async () => {

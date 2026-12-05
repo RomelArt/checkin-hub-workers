@@ -44,7 +44,9 @@ function probeInPage(hubOrigin, limits = {}) {
   if (limits.expectedOrigin && location.origin !== limits.expectedOrigin) return { origin: location.origin, originMismatch: true };
   const manualAuthorization = String(limits.authorization || '').trim().replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '').trim();
   if (manualAuthorization && (manualAuthorization.length > 8192 || !/^[A-Za-z0-9._~+\/-]+=*$/.test(manualAuthorization))) {
-    return { origin: location.origin, inputError: 'Authorization 格式不正确，请只复制请求标头中这一项的完整值（Bearer …）' };
+    return { origin: location.origin, inputError: location.origin === 'https://anyrouter.top'
+      ? '访问令牌格式不正确，请填写完整访问令牌，或 Bearer 加空格再加访问令牌'
+      : 'Authorization 格式不正确，请只复制请求标头中这一项的完整值（Bearer …）' };
   }
   const requestTimeoutMs = Math.max(1, Number(limits.requestTimeoutMs) || 4000);
   const totalTimeoutMs = Math.max(1, Number(limits.totalTimeoutMs) || 18000);
@@ -255,8 +257,7 @@ function probeInPage(hubOrigin, limits = {}) {
     }
     self ||= { status: 0, data: null, error: '整站扫描达到时间上限' };
     const loginReward = location.origin === 'https://ps.air-outer.com';
-    const checkinPath = /^https?:\/\/anyrouter\.top(?::\d+)?$/i.test(location.origin) ? '/api/user/sign_in' : '/api/user/checkin';
-    const checkin = loginReward ? null : await getJSON(checkinPath, authHeaders);
+    const checkin = loginReward ? null : await getJSON('/api/user/checkin', authHeaders);
     // 未识别面板时做通用发现：只读 GET，绝不 POST/PUT/PATCH。
     const looksPanel = status.status === 200 && status.data?.data && typeof status.data.data === 'object'
       && ['system_name', 'version', 'start_time', 'quota_per_unit'].some(key => key in status.data.data);
@@ -341,7 +342,9 @@ function badge(site) {
 
 function renderResults() {
   const items = [...scanResults.values()];
-  $('#results').innerHTML = items.map((site, index) => `
+  $('#results').innerHTML = items.map((site, index) => {
+    const anyRouter = site.origin === 'https://anyrouter.top';
+    return `
     <div class="site" data-origin="${site.origin}">
       <div class="head">
         ${site.importable || ['missing-user-id', 'unauthenticated'].includes(site.status) ? `<input type="checkbox" class="pick" data-origin="${site.origin}" ${site.importable ? 'checked' : ''}>` : ''}
@@ -352,9 +355,10 @@ function renderResults() {
       <p class="desc">${escapeHtml(describeSite(site))}</p>
       ${site.loggedIn && site.userId ? `<p class="hint">账号 ID：${escapeHtml(site.userId)} · 同站不同账号分别保存</p>` : ''}
       ${site.authDiagnostics ? `<p class="hint">认证探测：仅 Cookie ${Number(site.authDiagnostics.cookieAttempts) || 0} 次 · 找到登录令牌 ${Number(site.authDiagnostics.storedTokens) || 0} 个 · Bearer ${Number(site.authDiagnostics.bearerAttempts) || 0} 次${site.panelType === 'sub2api' ? '' : '（同时携带浏览器 Cookie）'}</p>` : ''}
-      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">${site.panelType === 'sub2api' ? 'Sub2API 会通过账号接口核对用户 ID。请先重新登录目标网页；也可在下面填写账号请求的 Authorization 再验证。' : '以目标网页 self 请求的 New-Api-User 为准。自动识别失败时，可在下面填写同一请求的 Authorization，再点验证。'}</p><label>网页登录 Authorization（可选）<input class="authorization-input" data-origin="${site.origin}" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer …；只填在此处，无需发到聊天"></label><button class="verify-auth" data-origin="${site.origin}" ${authBusy || scanBusy ? 'disabled' : ''}>验证网页登录</button><p class="hint">仅向当前站点验证，验证成功后再由你点击「加入积分台」。不会保存到扩展设置。</p>` : ''}
+      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">${anyRouter ? '请使用 AnyRouter「安全与访问 → 访问令牌」中的令牌，账号接口验证至少需要「个人资料 → 查看」权限。填写后点击验证，无需复制网页请求中的短期令牌。账号认证通过后，签到能力仍需单独验证。' : site.panelType === 'sub2api' ? 'Sub2API 会通过账号接口核对用户 ID。请先重新登录目标网页；也可在下面填写账号请求的 Authorization 再验证。' : '以目标网页 self 请求的 New-Api-User 为准。自动识别失败时，可在下面填写同一请求的 Authorization，再点验证。'}</p><label>${anyRouter ? '访问令牌 Authorization' : '网页登录 Authorization（可选）'}<input class="authorization-input" data-origin="${site.origin}" type="password" autocomplete="off" spellcheck="false" placeholder="${anyRouter ? '访问令牌或 Bearer …；无需发到聊天' : 'Bearer …；只填在此处，无需发到聊天'}"></label><button class="verify-auth" data-origin="${site.origin}" ${authBusy || scanBusy ? 'disabled' : ''}>${anyRouter ? '验证访问令牌' : '验证网页登录'}</button><p class="hint">仅向当前站点验证，验证成功后再由你点击「加入积分台」。不会保存到扩展设置。</p>` : ''}
       ${site.error ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
-    </div>`).join('') || '<p class="hint">还没有扫描结果。</p>';
+    </div>`;
+  }).join('') || '<p class="hint">还没有扫描结果。</p>';
   document.querySelectorAll('.uid-input').forEach(input => {
     input.oninput = () => {
       const site = scanResults.get(input.dataset.origin);
@@ -390,10 +394,11 @@ let authBusy = false;
 async function verifySiteAuthorization(site, authorization = '') {
   if (!site || authBusy || scanBusy) return;
   const origin = site.origin;
+  const authLabel = origin === 'https://anyrouter.top' ? '访问令牌' : '网页登录';
   authBusy = true;
   $('#scanCurrent').disabled = true;
   $('#scanAll').disabled = true;
-  $('#importStatus').textContent = '正在验证网页登录（只读）…';
+  $('#importStatus').textContent = `正在验证${authLabel}（只读）…`;
   renderResults();
   try {
     const result = await probeTab(site, settings.hubUrl, site.userId, authorization);
@@ -401,10 +406,10 @@ async function verifySiteAuthorization(site, authorization = '') {
     if (result.status === 'error') {
       site.error = result.error;
     } else scanResults.set(origin, result);
-    $('#importStatus').textContent = result.loggedIn ? '网页登录验证通过，请勾选后点击「加入积分台」。' : '网页登录验证未通过，请查看下方原因；凭据未导入。';
+    $('#importStatus').textContent = result.loggedIn ? `${authLabel}验证通过，请勾选后点击「加入积分台」。` : `${authLabel}验证未通过，请查看下方原因；凭据未导入。`;
   } catch (error) {
     site.error = error.message;
-    $('#importStatus').textContent = '网页登录验证未完成；凭据未导入。';
+    $('#importStatus').textContent = `${authLabel}验证未完成；凭据未导入。`;
   } finally {
     authorization = '';
     authBusy = false;

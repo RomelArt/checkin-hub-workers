@@ -79,26 +79,78 @@ test('Cloudflare and unknown HTML have distinct sanitized error messages', async
   }
 });
 
-test('AnyRouter establishes and validates a session with GET before exactly one sign-in POST', async () => {
+test('AnyRouter establishes and validates a session with GET before exactly one check-in POST', async () => {
   const account = makeAccount();
   const requests = setUpstream((request, count) => count === 1 ? challengeResponse() : Response.json(request.method === 'GET' ? selfData : { success: true, message: '签到成功' }));
-  await call(account, '/api/user/sign_in', 'POST', 'newapi');
-  assert.deepEqual(requests.map(request => [request.method, request.url.pathname]), [['GET', '/api/user/self'], ['GET', '/api/user/self'], ['POST', '/api/user/sign_in']]);
+  await call(account, '/api/user/checkin', 'POST', 'newapi');
+  assert.deepEqual(requests.map(request => [request.method, request.url.pathname]), [['GET', '/api/user/self'], ['GET', '/api/user/self'], ['POST', '/api/user/checkin']]);
   assert.equal(requests[2].headers.get('cookie'), requests[1].headers.get('cookie'));
 });
 
-test('AnyRouter never sends sign-in after failed or mismatched account verification', async () => {
+test('AnyRouter never sends check-in after failed or mismatched account verification', async () => {
   for (const data of [{ success: false, message: 'invalid access token' }, { success: true, data: {} }, { success: true, data: { id: 99, quota: 1000000 } }, { success: true, data: { id: 42 } }]) {
     const requests = setUpstream(() => Response.json(data));
-    await assert.rejects(() => call(makeAccount(), '/api/user/sign_in', 'POST', 'newapi'), /签到前登录验证未通过/);
+    await assert.rejects(() => call(makeAccount(), '/api/user/checkin', 'POST', 'newapi'), /签到前身份验证失败，尚未提交签到/);
     assert.equal(requests.length, 1);
     assert.equal(requests[0].method, 'GET');
   }
 });
 
+test('AnyRouter expired profile credentials explain persistent access without leaking upstream content', async () => {
+  for (const status of [200, 401]) {
+    const account = makeAccount({ id: `anyrouter-expired-profile-${status}` });
+    mutateStore(db => { db.accounts.push(account); });
+    const requests = setUpstream(request => request.url.pathname === '/api/status'
+      ? Response.json({ success: true, data: {} })
+      : Response.json({ success: false, message: 'Unauthorized fixture-anyrouter-token session=fixture-browser' }, { status }));
+    const result = await runAccount(account.id, 'poll');
+    assert.equal(result.lastStatus, 'error');
+    assert.equal(result.lastErrorKind, 'auth_expired');
+    assert.match(result.lastError, /账号身份验证失败/);
+    assert.match(result.lastError, /会话或访问令牌可能已过期/);
+    assert.match(result.lastError, /安全与访问 → 访问令牌.*PAT/);
+    assert.match(result.lastError, /签到是否可用仍取决于站点接口和令牌权限/);
+    assert.ok(!result.lastError.includes('fixture-anyrouter-token'));
+    assert.ok(!result.lastError.includes('fixture-browser'));
+    assert.ok(!result.lastError.includes('尚未提交签到'));
+    assert.ok(requests.every(request => request.method === 'GET'));
+  }
+});
+
+test('AnyRouter preflight 401 prevents check-in while a check-in 401 identifies the actual POST', async () => {
+  for (const preflightFails of [true, false]) {
+    const requests = setUpstream(request => !preflightFails && request.method === 'GET'
+      ? Response.json(selfData)
+      : new Response('Unauthorized fixture-anyrouter-token', { status: 401 }));
+    await assert.rejects(() => call(makeAccount(), '/api/user/checkin', 'POST', 'newapi'), error => {
+      assert.match(error.message, /HTTP 401/);
+      assert.ok(!error.message.includes('fixture-anyrouter-token'));
+      if (preflightFails) assert.match(error.message, /签到前身份验证失败，尚未提交签到/);
+      else {
+        assert.match(error.message, /签到请求被拒绝/);
+        assert.ok(!error.message.includes('尚未提交签到'));
+      }
+      return true;
+    });
+    assert.deepEqual(requests.map(request => [request.method, request.url.pathname]), preflightFails
+      ? [['GET', '/api/user/self']]
+      : [['GET', '/api/user/self'], ['POST', '/api/user/checkin']]);
+  }
+});
+
+test('AnyRouter scoped auth guidance does not replace permission failures or other sites errors', async () => {
+  for (const [baseUrl, status] of [['https://anyrouter.top', 403], ['https://other.example.com', 401]]) {
+    setUpstream(() => Response.json({ success: false, message: 'Permission denied' }, { status }));
+    await assert.rejects(() => call(makeAccount({ baseUrl }), '/api/user/self', 'GET', 'newapi'), error => {
+      assert.equal(error.message, `Permission denied (HTTP ${status})`);
+      return true;
+    });
+  }
+});
+
 test('AnyRouter POST verification pages are never retried', async () => {
   const requests = setUpstream(request => request.method === 'GET' ? Response.json(selfData) : challengeResponse());
-  await assert.rejects(() => call(makeAccount(), '/api/user/sign_in', 'POST', 'newapi'), /目标站点返回访问验证页/);
+  await assert.rejects(() => call(makeAccount(), '/api/user/checkin', 'POST', 'newapi'), /目标站点返回访问验证页/);
   assert.deepEqual(requests.map(request => request.method), ['GET', 'POST']);
 });
 
