@@ -1,0 +1,92 @@
+
+> checkin-hub-workers@1.0.3-cf.1 build
+> npm run prepare:cf && wrangler deploy --dry-run --outdir .build
+
+
+> checkin-hub-workers@1.0.3-cf.1 prepare:cf
+> node scripts/prepare.mjs
+
+Cloudflare adapter preparation: 0 declarative adapter(s).
+
+ ⛅️ wrangler 4.171.0
+────────────────────
+✨ Read 5 files from the assets directory C:\Users\Administrator\Documents\Codex\2026-12-05\new-chat\outputs\checkin-hub-workers\public
+Total Upload: 1295.54 KiB / gzip: 333.79 KiB
+Your Worker has access to the following bindings:
+Binding                                                Resource                  
+env.HUB (CheckinHub)                                   Durable Object            
+env.ASSETS                                             Assets                    
+env.NODE_ENV ("production")                            Environment Variable      
+env.TZ ("Asia/Shanghai")                               Environment Variable      
+env.AUTO_CHECKIN_HOUR ("8")                            Environment Variable      
+env.POLL_INTERVAL_MINUTES ("30")                       Environment Variable      
+env.PRICE_SCAN_INTERVAL_MINUTES ("30")                 Environment Variable      
+
+--dry-run: exiting now.
+
+> checkin-hub-workers@1.0.3-cf.1 test:workers
+> node cf-tests/runtime.mjs
+
+PASS original frontend is served
+PASS real Workers runtime health reports the packaged service version
+PASS dashboard requires original session authentication
+PASS wrong password rejected
+PASS original Express login works inside SQLite Durable Object
+PASS session cookie has security attributes
+PASS new database starts empty
+PASS upstream account form API saves encrypted credentials to SQLite
+PASS multiple accounts on the same site are preserved
+PASS dashboard masks stored credentials
+PASS original balance adapter completes in workerd (12.50)
+PASS original check-in adapter sends POST and refreshes balance against an HTTP fixture
+PASS original New API adapter queries status and user quota
+PASS original New API check-in runs successfully against a fixture
+PASS SQLite contains encrypted credential ciphertext
+PASS AsyncLocalStorage isolates different Durable Object databases
+PASS original polling tag configuration works
+PASS account data and session survive Durable Object eviction
+PASS same Cron tick enqueues two polls, two check-ins and price finalization exactly once
+PASS durable alarms drain the queue and execute both automatic check-ins
+PASS scheduler markers survive eviction and prevent duplicate daily check-in
+PASS server browser accurately reports unavailable
+PASS unsupported VNC has an explicit platform message
+PASS upstream log endpoint works
+PASS gateway stays closed without its independent API key
+PASS original browser extension import token can be created
+PASS original extension import settings are retained
+PASS original extension import verifies and saves New API credentials (created)
+PASS extension import probes capability without triggering a check-in
+PASS Bearer import replaces Cookie authentication on the existing account
+PASS Bearer import remains read-only
+PASS Bearer mode and encrypted credential are persisted together
+PASS persisted Bearer account sends Authorization and New-Api-User after eviction
+PASS Bearer check-in sends one authenticated POST
+PASS different user on an existing site is offered as a new account
+PASS legacy preflight without a user ID never suggests replacing a site account
+PASS preflight identifies the existing account by site and user ID
+PASS extension imports a second user on the same site into a separate account
+PASS second-user import preserves the first credential and encrypts the second credential independently
+PASS re-importing the second user updates only that user instead of the first site match
+PASS credential rotation changes only the matching account and creates no duplicates
+PASS second-user preflight returns the second account rather than the first site match
+PASS both users retain their own credentials and balances after Durable Object eviction
+PASS each persisted user signs in once using its own user ID and credential
+PASS AnyRouter import verifies Bearer and probes sign_in without a write
+PASS AnyRouter import resolves one known read-only challenge before verification
+PASS supplemental browser Cookie and renewed challenge are encrypted in SQLite
+PASS import saves the renewed probe Cookie and reuses it after eviction
+PASS AnyRouter browser Cookie and User-Agent survive eviction for one sign_in POST
+PASS expired AnyRouter clearance is renewed by two self GETs before one POST
+PASS account action masks supplemental and primary credentials
+PASS dashboard masks supplemental browser Cookie
+PASS same-origin public metadata carries browser session but no Bearer token
+PASS AnyRouter never posts to the standard checkin route
+PASS runAccount persists renewed clearance across Durable Object eviction
+PASS mismatched AnyRouter identity blocks every sign-in POST
+PASS AnyRouter POST verification page is reported without retrying POST
+PASS extension 1.0.4 Bearer-only payload imports through one server challenge handshake
+PASS legacy extension import persists newly acquired WAF Cookie encrypted
+PASS revoked import token can no longer access import APIs
+PASS account deletion persists alongside extension-imported account
+PASS original statistics endpoint responds
+Workers runtime checks passed: 62

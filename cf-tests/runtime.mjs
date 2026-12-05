@@ -6,6 +6,7 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { anyRouterChallengeCookie } from '../src/anyrouterChallenge.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const packageVersion = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8')).version;
 const password = 'local-test-password-only';
 const secret = 'local-test-encryption-key-32-characters-minimum';
 let checks = 0;
@@ -92,7 +93,8 @@ async function json(pathname, method = 'GET', body) { const r = await request(pa
 
 try {
   check((await (await request('/')).text()).includes('站点积分台'), 'original frontend is served');
-  check((await json('/health')).ok, 'real Workers runtime health');
+  const health = await json('/health');
+  check(health.ok && health.version === packageVersion, 'real Workers runtime health reports the packaged service version');
   check((await request('/api/dashboard')).status === 401, 'dashboard requires original session authentication');
   check((await request('/api/login', 'POST', { password: 'wrong' })).status === 401, 'wrong password rejected');
   const login = await request('/api/login', 'POST', { password });

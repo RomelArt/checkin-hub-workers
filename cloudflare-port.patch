@@ -1351,7 +1351,7 @@
    renderResults();
 --- /dev/null
 +++ b/cf-tests/runtime.mjs
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,266 @@
 +import assert from 'node:assert/strict';
 +import fs from 'node:fs/promises';
 +import path from 'node:path';
@@ -1360,6 +1360,7 @@
 +import { anyRouterChallengeCookie } from '../src/anyrouterChallenge.js';
 +
 +const root = fileURLToPath(new URL('../', import.meta.url));
++const packageVersion = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8')).version;
 +const password = 'local-test-password-only';
 +const secret = 'local-test-encryption-key-32-characters-minimum';
 +let checks = 0;
@@ -1446,7 +1447,8 @@
 +
 +try {
 +  check((await (await request('/')).text()).includes('站点积分台'), 'original frontend is served');
-+  check((await json('/health')).ok, 'real Workers runtime health');
++  const health = await json('/health');
++  check(health.ok && health.version === packageVersion, 'real Workers runtime health reports the packaged service version');
 +  check((await request('/api/dashboard')).status === 401, 'dashboard requires original session authentication');
 +  check((await request('/api/login', 'POST', { password: 'wrong' })).status === 401, 'wrong password rejected');
 +  const login = await request('/api/login', 'POST', { password });
@@ -4873,7 +4875,7 @@
 --- /dev/null
 +++ b/src/version.js
 @@ -0,0 +1 @@
-+export const APP_VERSION = '1.0.2-cf.1';
++export const APP_VERSION = '1.0.3-cf.1';
 --- /dev/null
 +++ b/test/accountAuth.test.js
 @@ -0,0 +1,121 @@
@@ -6581,7 +6583,7 @@
 +exit /b 1
 --- /dev/null
 +++ b/验证记录.md
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,105 @@
 +# Cloudflare 适配验证记录
 +
 +## 1.0.3-cf.1 / 扩展 1.0.6：同站多账号导入
@@ -6591,6 +6593,7 @@
 +- New API / One API 以账号接口实际返回的用户 ID 复核身份；切换账号后旧扫描 ID 不会写入原账号。扩展每次导入前只读复核，预检查附用户 ID，界面显示用户 ID。
 +- 旧扩展不带用户 ID 的预检查不会再提示按网站覆盖；实际导入仍由服务端核对身份并隔离。新扩展版本为 1.0.6。
 +- npm test 退出码 0：206 项 Node、6 项存储测试、Wrangler dry-run、62 项 Workers runtime 全部通过。日志：verification/multi-account-1.0.3-tests.txt。
++- 初次推送后 Cloudflare 已成功部署业务修复，但 /health 仍显示旧版，定位为 src/version.js 的常量漏同步。已同步为 1.0.3-cf.1，并让运行时测试核对 /health 与 package.json 版本一致；重新构建及 62 项 Workers 检查通过，日志 verification/multi-account-version-1.0.3-tests.txt。
 +- Workers 使用按令牌确定用户身份的远端夹具，覆盖两账号独立保存、只更新目标账号、SQLite DO 重启后的独立余额及各自签到 POST；真实 ps.air-outer.com 两账号尚待用户重试验证。线上部署结果另记于交付说明。
 +
 +## 1.0.2-cf.1 / 扩展 1.0.5：AnyRouter 云端 HTML 验证页
