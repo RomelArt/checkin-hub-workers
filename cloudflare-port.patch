@@ -20,7 +20,7 @@
  .DS_Store
 --- a/README.md
 +++ b/README.md
-@@ -1,152 +1,215 @@
+@@ -1,152 +1,225 @@
 -# Checkin Hub
 -
 -把散落在不同 AI/API 站点里的余额、签到和运行状态放到一个地方管理。
@@ -92,14 +92,24 @@
 -需要 Node.js 20+。
 +# Checkin Hub · Cloudflare 免费版适配
 +
-+本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.1.0-cf.1`。
++本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.2.0-cf.1`。
 +
 +- 原项目：https://github.com/fox988r/checkin-hub
 +- 基线提交：`1c5f9549abadbf4e37caa527f75549d23f57b58e`
 +- 上游说明完整保存在 `UPSTREAM_README.md`。
 +- 不包含此前独立实现的 APIHub 程序、页面、存储或管理 Token 方案。
 +
-+## 本次更新：1.1.0-cf.1 / 扩展 1.1.0
++## 本次更新：1.2.0-cf.1 / 扩展 1.2.0
++
++修复「林夕」公益站 `k40.shengqainbang.cn` 扫描超时：该站使用 Sub2API，原先的 New API 接口返回 404。新增独立适配器，扩展直接验证 `/api/v1/auth/me` 的 Bearer 登录身份，再只读查询 `/api/v1/check-in/status`。
++
++- 免费、付费余额分别以美元显示；不使用 New API 的 500000 倍换算。
++- 导入和余额刷新只发送 GET；核对真实用户 ID 后加密保存登录令牌。同站不同账号各自保存。
++- 自动签到沿用每日任务：先验证身份和今日状态；已签到不重复 POST；需要 Turnstile 或状态不明确时停止并提示。只确认真实成功标志，写请求不重试。
++- 扩展不读取或上传 Sub2API 的 Cookie、refresh token。登录令牌过期时，需要重新登录网站并再次导入；本版不保证无需续期的长期无人值守签到。
++- 请将扩展更新到 **1.2.0**，配套云端 `/health` 应为 **1.2.0-cf.1**。源码证据及验证边界见 `verification/sub2api-1.2.0.md`。
++
++## 上次更新：1.1.0-cf.1 / 扩展 1.1.0
 +
 +`ps.air-outer.com` 通过重新登录发放每日奖励，不使用普通签到接口。本版提供用户名密码登录领奖，两个账号分别保存设置与会话。
 +
@@ -650,7 +660,7 @@
      const data = await call(account, '/api/user/self', 'GET', 'newapi');
 --- a/adapters/registry.js
 +++ b/adapters/registry.js
-@@ -3,6 +3,8 @@
+@@ -3,11 +3,14 @@
  // - 最高分并列 → ambiguous（不盲选，交人工确认）
  // - hostname 只能作为辅助信号，本注册表完全依据接口响应特征匹配。
  import fs from 'node:fs';
@@ -659,7 +669,13 @@
  import path from 'node:path';
  import { fileURLToPath } from 'node:url';
  import newApi from './new-api.js';
-@@ -22,6 +24,11 @@
+ import oneApi from './one-api.js';
+ import genericJson from './generic-json.js';
++import sub2api from './sub2api.js';
+ import { buildDeclarativeAdapter } from './declarative.js';
+ 
+ const registry = new Map();
+@@ -22,6 +25,11 @@
  }
  
  export function loadDeclarativeAdapters(dir) {
@@ -671,20 +687,172 @@
    const target = dir || path.join(path.dirname(fileURLToPath(import.meta.url)), 'declarative');
    let loaded = [];
    let files = [];
+@@ -40,7 +48,7 @@
+ 
+ export function getRegistry() {
+   if (!declarativeLoaded) {
+-    for (const builtin of [newApi, oneApi, genericJson]) registerAdapter(builtin);
++    for (const builtin of [newApi, oneApi, sub2api, genericJson]) registerAdapter(builtin);
+     loadDeclarativeAdapters();
+   }
+   return {
+@@ -58,7 +66,7 @@
+   }
+   // 旧账号兼容映射：panelType newapi/auto -> new-api，generic -> generic-json。
+   // 已有账号数据不要求迁移，运行时自动落到对应适配器。
+-  return reg.get(account.panelType === 'generic' ? 'generic-json' : 'new-api');
++  return reg.get(account.panelType === 'generic' ? 'generic-json' : account.panelType === 'sub2api' ? 'sub2api' : 'new-api');
+ }
+ 
+ // 并发有限地执行各适配器 match()，按分数选出唯一最高分。
+--- /dev/null
++++ b/adapters/sub2api.js
+@@ -0,0 +1,125 @@
++// Sub2API uses USD balances and the /api/v1 protocol, independently of New API.
++// The check-in extension is optional; all discovery and import requests are GET.
++const USER_PATH = '/api/v1/auth/me';
++const STATUS_PATH = '/api/v1/check-in/status';
++const CHECKIN_PATH = '/api/v1/check-in';
++const SETTINGS_PATH = '/api/v1/settings/public';
++const numericId = value => /^\d{1,20}$/.test(String(value ?? '')) ? String(value).replace(/^0+(?=\d)/, '') : '';
++const amount = value => (typeof value === 'number' || (typeof value === 'string' && value.trim())) && Number.isFinite(Number(value)) ? Number(value) : null;
++const object = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
++
++function safeMessage(ctx, value) {
++  let message = String(value || '请求失败');
++  if (ctx.credential) message = message.split(ctx.credential).join('[已隐藏]');
++  return message.slice(0, 240);
++}
++
++async function request(ctx, path, options = {}) {
++  let response;
++  try { response = await ctx.fetchJson(path, options); }
++  catch (error) { throw new Error(`${path}：${safeMessage(ctx, error?.message)}`); }
++  const body = response?.data;
++  if (response?.status !== 200 || !object(body) || body.code !== 0 || !object(body.data)) {
++    const remoteMessage = typeof body?.message === 'string' ? body.message : '';
++    const detail = response?.status >= 300 && response.status < 400 ? '接口重定向，未继续请求'
++      : !object(body) ? '接口没有返回有效 JSON，可能需要访问验证'
++      : remoteMessage || '接口响应格式或成功标志不正确';
++    throw new Error(`${path}：${safeMessage(ctx, detail)} (HTTP ${response?.status || 0})`);
++  }
++  return body.data;
++}
++
++function requireAuth(ctx, account) {
++  if (ctx.authType !== 'bearer') throw new Error('Sub2API 仅支持 Bearer 登录令牌，请重新扫描导入');
++  if (!ctx.credential) throw new Error('缺少 Sub2API 登录令牌，请重新扫描导入');
++  if (!numericId(account.userId)) throw new Error('请填写数字用户 ID');
++}
++
++async function readUser(ctx, account) {
++  requireAuth(ctx, account);
++  const user = await request(ctx, USER_PATH, { headers: { 'X-User-UI-Request': '1' } });
++  if (!numericId(user.id) || numericId(user.id) !== numericId(account.userId)) {
++    throw new Error('登录账号与用户 ID 不一致，请重新扫描当前登录账号');
++  }
++  if (amount(user.balance) === null) throw new Error('Sub2API 账号接口缺少有效美元余额 data.balance');
++  return user;
++}
++
++async function readStatus(ctx) {
++  const data = await request(ctx, STATUS_PATH);
++  if (typeof data.enabled !== 'boolean' || (data.enabled && typeof data.checked_in_today !== 'boolean')) {
++    throw new Error('Sub2API 签到状态不完整，未执行签到');
++  }
++  return data;
++}
++
++function balanceResult(user, status = {}) {
++  const paid = amount(status.balance) ?? amount(user.balance);
++  const free = amount(status.free_balance) ?? amount(user.free_balance);
++  return {
++    balance: free === null ? `$${paid.toFixed(2)}` : `免费 $${free.toFixed(2)} · 付费 $${paid.toFixed(2)}`,
++    rawBalance: paid + (free ?? 0), quotaPerUnit: 1
++  };
++}
++
++const adapter = {
++  id: 'sub2api', name: 'Sub2API', auth: 'bearer', family: ['sub2api'],
++
++  async match(ctx) {
++    try {
++      const data = await request(ctx, SETTINGS_PATH, { auth: false });
++      const matched = typeof data.site_name === 'string' && typeof data.version === 'string'
++        && typeof data.registration_enabled === 'boolean' && typeof data.server_timezone === 'string';
++      return { score: matched ? 95 : 0, reason: matched ? 'matched Sub2API /api/v1/settings/public shape' : 'settings response is not a Sub2API shape' };
++    } catch (error) { return { score: 0, reason: safeMessage(ctx, error.message) }; }
++  },
++
++  async detect(ctx) {
++    const data = await request(ctx, SETTINGS_PATH, { auth: false });
++    return { name: String(data.site_name || ctx.baseUrl).slice(0, 60), version: data.version || '', quotaPerUnit: 1, panelFamily: 'sub2api' };
++  },
++
++  async getUser(ctx) { return readUser(ctx, { userId: ctx.userId }); },
++
++  async getCheckinStatus(ctx) {
++    const data = await readStatus(ctx);
++    return {
++      supported: data.enabled,
++      checkedToday: data.enabled ? data.checked_in_today : null,
++      turnstileRequired: typeof data.turnstile_required === 'boolean' ? data.turnstile_required : null,
++      evidence: 'Sub2API read-only check-in status', data
++    };
++  },
++
++  async getBalance(ctx, account) {
++    const user = await readUser(ctx, account);
++    // Some forks put the free balance only in their optional check-in status.
++    const status = amount(user.free_balance) === null ? await readStatus(ctx).catch(() => ({})) : {};
++    return balanceResult(user, status);
++  },
++
++  async run(ctx, account, action) {
++    if (action !== 'checkin') return this.getBalance(ctx, account);
++    const user = await readUser(ctx, account);
++    const status = await readStatus(ctx);
++    if (!status.enabled) throw new Error('该 Sub2API 站点未启用签到');
++    if (status.checked_in_today) return { ...balanceResult(user, status), checkin: { status: 'already', message: '今日已签到' } };
++    if (status.turnstile_required !== false) {
++      throw new Error(status.turnstile_required ? '签到需要 Turnstile 人机验证，请在站点网页完成' : '签到验证要求尚未确认，未发送签到请求');
++    }
++    if (ctx.dryRun) throw new Error('dry-run：已拦截 Sub2API 签到请求');
++    const data = await request(ctx, CHECKIN_PATH, {
++      method: 'POST', headers: { 'content-type': 'application/json' }, body: { turnstile_token: '' }
++    });
++    if (data.checked_in_today !== true && data.already_checked_in !== true) {
++      throw new Error('签到请求已返回，但未确认今日签到成功；请在站点网页核对，未自动重试');
++    }
++    const already = data.already_checked_in === true;
++    const reward = amount(data.reward_amount);
++    const message = already ? '今日已签到' : reward === null ? '今日签到成功'
++      : `签到成功，${data.today_pool === 'paid' ? '付费' : '免费'}额度 +$${reward.toFixed(2)}`;
++    return { ...balanceResult(user, { ...status, ...data }), checkin: { status: already ? 'already' : 'ok', message } };
++  }
++};
++
++export default adapter;
 --- a/browser-extension/README.md
 +++ b/browser-extension/README.md
-@@ -1,6 +1,10 @@
+@@ -1,6 +1,16 @@
  # 站点积分台 · 收编助手（浏览器扩展）
  
  把浏览器里**已经登录**的 New API / One API 站点一键扫描并导入自建积分台，免去手工复制 Cookie、用户 ID 和接口地址。
 +
-+当前扩展版本：**1.1.0**；配套服务端：**1.1.0-cf.1**。支持同站点多个账号、Cookie、自动识别的 Bearer，以及手动填写网页 Authorization 后只读验证。导入 Bearer 账号时保留浏览器实际附带的同站 Cookie 和 User-Agent；服务端验证成功后分别加密保存。
++当前扩展版本：**1.2.0**；配套服务端：**1.2.0-cf.1**。支持同站点多个账号、Cookie、自动识别的 Bearer，以及手动填写网页 Authorization 后只读验证。导入 Bearer 账号时保留浏览器实际附带的同站 Cookie 和 User-Agent；服务端验证成功后分别加密保存。
 +
 +单次页面请求约 4 秒超时、整站探测约 18 秒、页面通信约 20 秒。扫描只执行 GET，不会触发签到。
++
++## 林夕 / Sub2API
++
++更新到 1.2.0 后，在已登录的林夕网页扫描，应该显示 **Sub2API Adapter**。新增 `/api/v1/auth/me` 账号身份验证和 `/api/v1/check-in/status` 只读签到状态，区分免费与付费余额。点击加入积分台后仍由云端复核真实账号，验证通过才保存。
++
++此协议只使用登录 Bearer，不读取 Cookie 或 refresh token。登录令牌过期后重新登录网站，再次扫描导入；相同账号会更新自己的登录态。需要验证码时在网站完成。扩展不在扫描时执行签到。
  
  ## 安装
  
-@@ -17,18 +21,76 @@
+@@ -17,18 +27,76 @@
  
  ## 使用
  
@@ -717,7 +885,7 @@
 +
 +## 从旧版更新
 +
-+1. 如果加载的就是本项目本地 `browser-extension` 目录，更新目录文件后，在 `edge://extensions` 或 `chrome://extensions` 找到「站点积分台 · 收编助手」，点击该扩展卡片的「重新加载」按钮，核对版本为 **1.0.5**。
++1. 如果加载的就是本项目本地 `browser-extension` 目录，更新目录文件后，在 `edge://extensions` 或 `chrome://extensions` 找到「站点积分台 · 收编助手」，点击该扩展卡片的「重新加载」按钮，核对版本为 **1.2.0**。
 +2. 若加载的是自己另外解压的副本，先用新版扩展文件替换该目录，再重新加载；扩展不会自动从 GitHub 下载更新。
 +3. 刷新目标站点网页，确认已登录，再打开扩展点击「扫描当前站点」。等待扫描期间保持扩展小窗口打开。
 +4. 在浏览器正常响应的情况下，单站约 20 秒内应得到结果或明确错误；如果显示超时，按提示检查目标网页或网络，不需要一直等待。
@@ -775,9 +943,43 @@
    if (checkinProbe.status === 200 && checkinProbe.data && typeof checkinProbe.data === 'object') {
      if (checkinProbe.data.success === false && checkinProbe.data.message && !/未登录|登录/i.test(checkinProbe.data.message)) return true;
      return true;
-@@ -84,15 +85,25 @@
+@@ -83,16 +84,60 @@
+   return null;
  }
  
++function detectSub2api(probe, result) {
++  result.panelType = 'sub2api';
++  result.adapterId = 'sub2api';
++  result.adapter = 'Sub2API Adapter';
++  const self = probe.self;
++  const user = self?.data?.data;
++  const isAmount = value => (typeof value === 'number' || typeof value === 'string' && value.trim() !== '') && Number.isFinite(Number(value));
++  const message = typeof self?.data?.message === 'string' ? self.data.message.slice(0, 240) : '';
++  if (self?.responseType === 'html' || self?.verificationRequired) {
++    result.status = 'verification-required';
++    result.error = `Sub2API 账号接口返回网页（HTTP ${self.status}），请先在目标网页完成访问验证后重新扫描`;
++    return result;
++  }
++  if (self?.status !== 200 || self?.data?.code !== 0 || !NUMERIC_ID.test(String(user?.id ?? '')) || !isAmount(user?.balance)) {
++    result.status = [401, 403].includes(self?.status) || [401, 403, 'UNAUTHORIZED', 'FORBIDDEN'].includes(self?.data?.code) ? 'unauthenticated' : 'error';
++    result.error = `读取 Sub2API 账号失败（/api/v1/auth/me）：${self?.error || message || `HTTP ${self?.status ?? 0}，未返回有效用户 ID 和余额`}`;
++    return result;
++  }
++  result.status = 'ok';
++  result.loggedIn = true;
++  result.importable = true;
++  result.userId = String(user.id);
++  const checkin = probe.checkin?.status === 200 && probe.checkin?.data?.code === 0 ? probe.checkin.data.data : null;
++  const freeBalance = isAmount(user.free_balance) ? user.free_balance : checkin?.free_balance;
++  result.balance = isAmount(freeBalance)
++    ? `免费 $${Number(freeBalance).toFixed(2)} · 付费 $${Number(user.balance).toFixed(2)}`
++    : `$${Number(user.balance).toFixed(2)}`;
++  result.checkinSupported = typeof checkin?.enabled === 'boolean' ? checkin.enabled : null;
++  result.checkedToday = typeof checkin?.checked_in_today === 'boolean' ? checkin.checked_in_today : null;
++  result.checkinNeedsVerification = checkin?.turnstile_required === true;
++  return result;
++}
++
  export function detectSite(probe) {
 +  const loginReward = probe.origin === 'https://ps.air-outer.com';
    const result = {
@@ -787,6 +989,7 @@
 +    balance: null, checkinMode: loginReward ? 'login' : 'endpoint', checkinSupported: loginReward ? false : null, status: 'unsupported', error: '', importable: false,
      discovery: probe.discovery || null
    };
++  if (probe.protocol === 'sub2api') return detectSub2api(probe, result);
    const statusIsPanel = isPanelStatus(probe.status);
    const selfData = probe.self?.data?.data;
 -  const selfIsUser = probe.self?.status === 200 && selfData && typeof selfData === 'object' && (selfData.id !== undefined || selfData.quota !== undefined || selfData.username !== undefined);
@@ -803,7 +1006,7 @@
    if (!statusIsPanel && !selfIsUser) {
      const discovery = probe.discovery;
      if (discovery && (discovery.possibleCheckinEndpoints?.length || discovery.possibleBalanceEndpoints?.length)) {
-@@ -107,17 +118,20 @@
+@@ -107,17 +152,20 @@
    result.panelType = 'newapi';
    result.adapter = 'New API Adapter';
    if (!selfIsUser) {
@@ -829,7 +1032,7 @@
      return result;
    }
    result.loggedIn = true;
-@@ -130,17 +144,18 @@
+@@ -130,17 +178,18 @@
      result.importable = true;
    }
    result.balance = formatBalance(selfData.quota, probe.status?.data);
@@ -841,7 +1044,7 @@
  export function describeSite(site) {
    const panelLabel = site.adapter || (site.panelType === 'newapi' ? 'New API Adapter' : '未知站点');
 -  const checkin = site.checkinSupported === true ? '可签到' : site.checkinSupported === null ? '签到接口未确认' : '不可签到';
-+  const checkin = site.checkinMode === 'login' ? '每日登录奖励 · 需在积分台配置账号密码' : site.checkinSupported === true ? '可签到' : site.checkinSupported === null ? '签到接口未确认' : '不可签到';
++  const checkin = site.checkinMode === 'login' ? '每日登录奖励 · 需在积分台配置账号密码' : site.checkinSupported === true ? `${site.checkedToday === true ? '今日已签到' : '可签到'}${site.checkinNeedsVerification ? ' · 需要网页验证码' : ''}` : site.checkinSupported === null ? '签到接口未确认' : '不可签到';
    const balance = site.balance ? ` · 余额 ${site.balance}` : '';
    if (site.status === 'ok') return `${panelLabel} · 已登录 · ${checkin}${balance}`;
 -  if (site.status === 'missing-user-id') return `${panelLabel} · 已登录 · 未自动找到用户 ID，请补填`;
@@ -852,17 +1055,28 @@
    if (site.status === 'unknown-site') {
      const found = site.discovery || {};
      const parts = [];
+@@ -156,7 +205,7 @@
+ export function summarizeScan(targets) {
+   return {
+     total: targets.length,
+-    supported: targets.filter(site => site.panelType === 'newapi').length,
++    supported: targets.filter(site => ['newapi', 'sub2api'].includes(site.panelType)).length,
+     importable: targets.filter(site => site.importable).length
+   };
+ }
 --- a/browser-extension/manifest.json
 +++ b/browser-extension/manifest.json
-@@ -1,7 +1,7 @@
+@@ -1,8 +1,8 @@
  {
    "manifest_version": 3,
    "name": "站点积分台 · 收编助手",
 -  "version": "1.0.0",
-+  "version": "1.1.0",
-   "description": "把浏览器里已登录的 New API / One API 站点一键扫描并导入自建积分台。只在你主动点击时扫描当前打开的标签页，不读取浏览历史。",
+-  "description": "把浏览器里已登录的 New API / One API 站点一键扫描并导入自建积分台。只在你主动点击时扫描当前打开的标签页，不读取浏览历史。",
++  "version": "1.2.0",
++  "description": "把浏览器里已登录的 New API / One API / Sub2API 站点一键扫描并导入自建积分台。只在你主动点击时扫描当前打开的标签页，不读取浏览历史。",
    "permissions": ["tabs", "cookies", "scripting", "storage"],
    "host_permissions": ["http://*/*", "https://*/*"],
+   "action": {
 --- a/browser-extension/popup.css
 +++ b/browser-extension/popup.css
 @@ -12,16 +12,20 @@
@@ -1016,7 +1230,7 @@
    };
    const discoverInPage = async getJSON => {
      const paths = ['/api/user', '/api/user/self', '/api/me', '/api/profile', '/api/account', '/api/points', '/api/balance', '/api/user/points', '/api/user/balance', '/api/checkin/status', '/api/signin/status', '/api/checkin', '/api/user/checkin'];
-@@ -95,62 +164,105 @@
+@@ -95,62 +164,140 @@
      };
      const matches = (keys, hints) => hints.some(hint => keys.has(hint));
      const out = { possibleUserEndpoints: [], possibleBalanceEndpoints: [], possibleCheckinEndpoints: [], notes: ['仅只读 GET 探测，未执行任何写请求'] };
@@ -1046,6 +1260,52 @@
      return out;
    };
    return (async () => {
++    const entries = storageEntries();
++    const candidates = candidatesFromStorage(entries);
++    if (NUMERIC.test(String(limits.userId || ''))) candidates.unshift(String(limits.userId));
++    const tokens = tokensFromStorage(entries);
++    // Sub2API uses a different API namespace and Bearer login protocol. Route
++    // known pages before any New API requests can consume the scan deadline.
++    const storageKeys = new Set([...(entries.localStorage || []), ...(entries.sessionStorage || [])].map(([key]) => key));
++    const sub2api = location.origin === 'https://k40.shengqainbang.cn'
++      || (storageKeys.has('sub2api_locale') && storageKeys.has('auth_user'))
++      || /\bSub2API\b/i.test(String(document.title || ''));
++    const secrets = [manualAuthorization, ...tokens].filter(Boolean);
++    const sanitize = value => {
++      if (typeof value === 'string') return secrets.reduce((text, token) => text.split(token).join('[已隐藏]'), value);
++      if (Array.isArray(value)) return value.map(sanitize);
++      if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitize(item)]));
++      return value;
++    };
++    if (sub2api) {
++      const loginTokens = tokensFromStorage({
++        localStorage: entries.localStorage.filter(([key]) => key === 'auth_token'),
++        sessionStorage: entries.sessionStorage.filter(([key]) => key === 'auth_token')
++      });
++      secrets.push(...loginTokens);
++      authDiagnostics.storedTokens = loginTokens.length;
++      const isAmount = value => (typeof value === 'number' || typeof value === 'string' && value.trim() !== '') && Number.isFinite(Number(value));
++      const hasUser = result => result.status === 200 && result.data?.code === 0
++        && NUMERIC.test(String(result.data?.data?.id ?? '')) && isAmount(result.data.data.balance);
++      let self = { status: 401, data: null, error: '未找到 Sub2API 登录令牌，请在目标网页重新登录后扫描，或在扩展中填写 Authorization 验证' };
++      let authCredential = '';
++      for (const token of manualAuthorization ? [manualAuthorization] : loginTokens) {
++        if (Date.now() >= deadline) break;
++        authDiagnostics.bearerAttempts++;
++        self = await getJSON('/api/v1/auth/me', { authorization: `Bearer ${token}`, 'X-User-UI-Request': '1' });
++        if (hasUser(self)) { authCredential = token; break; }
++        if (self.responseType === 'html') break;
++      }
++      const verifiedId = hasUser(self) ? String(self.data.data.id) : '';
++      const checkin = verifiedId ? await getJSON('/api/v1/check-in/status', { authorization: `Bearer ${authCredential}` }) : null;
++      return {
++        origin: location.origin, title: String(document.title || '').slice(0, 80), protocol: 'sub2api',
++        browserUserAgent: typeof navigator === 'undefined' ? '' : String(navigator.userAgent || '').slice(0, 1024),
++        status: null, self: sanitize(self), checkin: sanitize(checkin), authType: 'bearer', authCredential, authDiagnostics,
++        userId: verifiedId || candidates[0] || '', candidates: verifiedId ? [verifiedId] : candidates,
++        discovery: null, timedOut, errors: sanitize(probeErrors.slice(0, 8))
++      };
++    }
      const status = await getJSON('/api/status');
 -    const candidates = candidatesFromStorage(storageEntries());
 -    const userId = candidates[0] || '';
@@ -1059,10 +1319,6 @@
 -      }
 -    }
 -    const checkin = await getJSON('/api/user/checkin');
-+    const entries = storageEntries();
-+    const candidates = candidatesFromStorage(entries);
-+    if (NUMERIC.test(String(limits.userId || ''))) candidates.unshift(String(limits.userId));
-+    const tokens = tokensFromStorage(entries);
 +    authDiagnostics.storedTokens = tokens.length;
 +    let self;
 +    let authType = 'cookie';
@@ -1103,13 +1359,6 @@
        discovery = await discoverInPage(getJSON);
      }
 +    // 失败响应可能回显请求值；返回前隐藏所有已尝试令牌。
-+    const secrets = [manualAuthorization, ...tokens].filter(Boolean);
-+    const sanitize = value => {
-+      if (typeof value === 'string') return secrets.reduce((text, token) => text.split(token).join('[已隐藏]'), value);
-+      if (Array.isArray(value)) return value.map(sanitize);
-+      if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitize(item)]));
-+      return value;
-+    };
      return {
        origin: location.origin,
        title: String(document.title || '').slice(0, 80),
@@ -1153,7 +1402,7 @@
    } catch (error) {
      return { origin: tab.origin, panelType: 'unsupported', status: 'error', error: `页面探测失败：${error.message}`, loggedIn: false, importable: false, userId: '', balance: null, checkinSupported: null, name: tab.origin };
    }
-@@ -160,14 +272,19 @@
+@@ -160,14 +307,19 @@
    const results = [];
    let active = 0;
    const queue = [...targets];
@@ -1176,7 +1425,7 @@
      }
    }));
    return results;
-@@ -179,8 +296,9 @@
+@@ -179,8 +331,9 @@
  
  function badge(site) {
    if (site.status === 'ok') return '<span class="badge ok">✅ 已登录</span>';
@@ -1188,7 +1437,7 @@
    if (site.status === 'unknown-site') return '<span class="badge warn">⚠️ Unknown Site</span>';
    if (site.status === 'error') return '<span class="badge bad">⚠️ 探测失败</span>';
    return '<span class="badge mute">— 非支持站点</span>';
-@@ -191,14 +309,16 @@
+@@ -191,14 +344,16 @@
    $('#results').innerHTML = items.map((site, index) => `
      <div class="site" data-origin="${site.origin}">
        <div class="head">
@@ -1202,13 +1451,13 @@
 -      ${site.status === 'missing-user-id' ? `<div class="uid-row">用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.candidates?.[0] || '')}" placeholder="填数字 ID"></div>` : ''}
 -      ${site.error && site.status !== 'missing-user-id' ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
 +      ${site.loggedIn && site.userId ? `<p class="hint">账号 ID：${escapeHtml(site.userId)} · 同站不同账号分别保存</p>` : ''}
-+      ${site.authDiagnostics ? `<p class="hint">认证探测：仅 Cookie ${Number(site.authDiagnostics.cookieAttempts) || 0} 次 · 找到登录令牌 ${Number(site.authDiagnostics.storedTokens) || 0} 个 · Bearer ${Number(site.authDiagnostics.bearerAttempts) || 0} 次（同时携带浏览器 Cookie）</p>` : ''}
-+      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">以目标网页 self 请求的 New-Api-User 为准。自动识别失败时，可在下面填写同一请求的 Authorization，再点验证。</p><label>网页登录 Authorization（可选）<input class="authorization-input" data-origin="${site.origin}" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer …；只填在此处，无需发到聊天"></label><button class="verify-auth" data-origin="${site.origin}" ${authBusy || scanBusy ? 'disabled' : ''}>验证网页登录</button><p class="hint">仅向当前站点验证，验证成功后再由你点击「加入积分台」。不会保存到扩展设置。</p>` : ''}
++      ${site.authDiagnostics ? `<p class="hint">认证探测：仅 Cookie ${Number(site.authDiagnostics.cookieAttempts) || 0} 次 · 找到登录令牌 ${Number(site.authDiagnostics.storedTokens) || 0} 个 · Bearer ${Number(site.authDiagnostics.bearerAttempts) || 0} 次${site.panelType === 'sub2api' ? '' : '（同时携带浏览器 Cookie）'}</p>` : ''}
++      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">${site.panelType === 'sub2api' ? 'Sub2API 会通过账号接口核对用户 ID。请先重新登录目标网页；也可在下面填写账号请求的 Authorization 再验证。' : '以目标网页 self 请求的 New-Api-User 为准。自动识别失败时，可在下面填写同一请求的 Authorization，再点验证。'}</p><label>网页登录 Authorization（可选）<input class="authorization-input" data-origin="${site.origin}" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer …；只填在此处，无需发到聊天"></label><button class="verify-auth" data-origin="${site.origin}" ${authBusy || scanBusy ? 'disabled' : ''}>验证网页登录</button><p class="hint">仅向当前站点验证，验证成功后再由你点击「加入积分台」。不会保存到扩展设置。</p>` : ''}
 +      ${site.error ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
      </div>`).join('') || '<p class="hint">还没有扫描结果。</p>';
    document.querySelectorAll('.uid-input').forEach(input => {
      input.oninput = () => {
-@@ -209,17 +329,65 @@
+@@ -209,17 +364,65 @@
        refreshImportButton();
      };
    });
@@ -1277,7 +1526,7 @@
    if (!settingsReady) $('#importStatus').textContent = '请先在「积分台连接设置」里填写地址与导入 Token。';
  }
  
-@@ -228,38 +396,61 @@
+@@ -228,38 +431,62 @@
  }
  
  async function hubFetch(path, options = {}) {
@@ -1335,25 +1584,26 @@
 -      if (!credential) throw new Error('未读取到该站点的 Cookie（可能已被站点清除）');
 +      const authType = site.authType === 'bearer' ? 'bearer' : 'cookie';
 +      // Bearer 探测也使用 credentials:include；保留同一请求携带的会话/防护 Cookie。
-+      const cookies = await withTimeout(callApi(chrome.cookies.getAll.bind(chrome.cookies), { url: `${origin}/api/user/self` }), 5000, '读取登录 Cookie 超时，请重新扫描');
++      // Sub2API 的登录协议只使用 Bearer，不收集额外浏览器 Cookie。
++      const cookies = site.panelType === 'sub2api' ? [] : await withTimeout(callApi(chrome.cookies.getAll.bind(chrome.cookies), { url: `${origin}/api/user/self` }), 5000, '读取登录 Cookie 超时，请重新扫描');
 +      const cookieHeader = (cookies || []).slice().sort((a, b) => (b.path || '/').length - (a.path || '/').length).map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
 +      const credential = authType === 'cookie' ? cookieHeader : site.authCredential || '';
 +      if (!credential) throw new Error('未读取到可用的登录凭据，请刷新目标网页并重新扫描');
        const response = await hubFetch('/api/import/account', {
          method: 'POST',
 -        body: JSON.stringify({ name: site.name, baseUrl: origin, panelType: site.panelType, userId: site.userId, credential, detectedBalance: site.balance, checkinSupported: site.checkinSupported })
-+        body: JSON.stringify({ name: site.name, baseUrl: origin, panelType: site.panelType, userId: site.userId, authType, credential, browserCookie: authType === 'bearer' ? cookieHeader : '', browserUserAgent: site.browserUserAgent || '', detectedBalance: site.balance, checkinSupported: site.checkinSupported })
++        body: JSON.stringify({ name: site.name, baseUrl: origin, panelType: site.panelType, adapterId: site.adapterId || '', userId: site.userId, authType, credential, browserCookie: authType === 'bearer' ? cookieHeader : '', browserUserAgent: site.browserUserAgent || '', detectedBalance: site.balance, checkinSupported: site.checkinSupported })
        });
        if (response.status !== 200) throw new Error(response.data.error || `导入失败 HTTP ${response.status}`);
        const label = response.data.result === 'created' ? '已加入' : '已更新登录态';
        const balance = response.data.verification?.balance ? `，余额 ${response.data.verification.balance}` : '';
 -      $('#importStatus').textContent = `${site.name} ${label}${balance}`;
-+      const nextStep = site.checkinMode === 'login' ? '；请在积分台编辑该账号，配置用户名和密码以启用每日登录奖励。' : '';
++      const nextStep = site.checkinMode === 'login' ? '；请在积分台编辑该账号，配置用户名和密码以启用每日登录奖励。' : site.panelType === 'sub2api' ? '；登录令牌过期后，请重新登录网站并再次导入。' : '';
 +      $('#importStatus').textContent = `${site.name}（账号 ID ${site.userId}）${label}${balance}${nextStep}`;
        site.imported = true;
        scanResults.delete(origin);
      } catch (error) {
-@@ -269,17 +460,25 @@
+@@ -269,17 +496,25 @@
    renderResults();
  }
  
@@ -1381,7 +1631,7 @@
    }
    const { targets } = dedupeOrigins(tabs, settings.hubUrl);
    if (!targets.length) { $('#scanStatus').textContent = '没有可扫描的 http/https 标签页。'; renderResults(); return; }
-@@ -287,8 +486,16 @@
+@@ -287,8 +522,16 @@
    const sites = await scan(targets);
    for (const site of sites) scanResults.set(site.origin, site);
    const okCount = sites.filter(site => site.status === 'ok').length;
@@ -1400,7 +1650,7 @@
  }
  
  $('#saveSettings').onclick = async () => {
-@@ -301,6 +508,7 @@
+@@ -301,6 +544,7 @@
  $('#importBtn').onclick = importSelected;
  
  (async () => {
@@ -1903,6 +2153,162 @@
 +  console.log(`Storage checks passed: ${checks}`);
 +} finally { db.close(); }
 --- /dev/null
++++ b/cf-tests/sub2api-runtime.mjs
+@@ -0,0 +1,153 @@
++import assert from 'node:assert/strict';
++import path from 'node:path';
++import { fileURLToPath } from 'node:url';
++import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
++
++// In-memory protocol fixtures only: no request reaches the real public site.
++const root = fileURLToPath(new URL('../', import.meta.url));
++const workerName = 'checkin-hub-sub2api-test';
++const origin = 'https://k40.shengqainbang.cn';
++const adminPassword = 'fixture-admin-sub2api-only';
++const users = [
++  { id: '401', username: 'fixture-linxi-first', token: 'fixture-sub2api-first-access-token', balance: 1.25, free_balance: 12.5 },
++  { id: '402', username: 'fixture-linxi-second', token: 'fixture-sub2api-second-access-token', balance: 10.5, free_balance: 4 }
++];
++const tokens = new Map(users.map(user => [user.token, user]));
++const states = new Map(users.map((user, index) => [user.id, { enabled: true, checked_in_today: index === 1, turnstile_required: false }]));
++const returnedIds = new Map(users.map(user => [user.id, Number(user.id)]));
++const requests = [];
++let ambiguousPost = false;
++let checks = 0;
++function check(value, message) { assert.ok(value, message); checks++; console.log(`PASS ${message}`); }
++const success = data => Response.json({ code: 0, message: 'success', data });
++const statusFor = user => ({ ...states.get(user.id), check_in_date: '2026-12-05', balance: user.balance, free_balance: user.free_balance });
++const options = convertV4MiniflareOptions({
++  unsafeInspectDurableObjects: true,
++  name: workerName,
++  modules: true,
++  scriptPath: path.join(root, '.build/worker.js'),
++  compatibilityDate: '2026-12-05',
++  compatibilityFlags: ['nodejs_compat'],
++  bindings: { ADMIN_PASSWORD: adminPassword, APP_SECRET: 'fixture-sub2api-encryption-secret-at-least-32', NODE_ENV: 'production', TZ: 'Asia/Shanghai', AUTO_CHECKIN_HOUR: '8' },
++  durableObjects: { HUB: { className: 'CheckinHub', useSQLite: true } },
++  outboundService: async request => {
++    const url = new URL(request.url);
++    if (url.hostname === 'cloudflare-dns.com' && url.pathname === '/dns-query') {
++      const ipv6 = ['AAAA', '28'].includes(url.searchParams.get('type'));
++      const name = url.searchParams.get('name');
++      return Response.json({ Status: 0, Question: [{ name, type: ipv6 ? 28 : 1 }], Answer: ipv6 ? [] : [{ name, type: 1, TTL: 300, data: '93.184.216.34' }] });
++    }
++    const user = tokens.get((request.headers.get('authorization') || '').replace(/^Bearer /, ''));
++    const observation = { host: url.hostname, path: url.pathname, method: request.method, identity: user?.id || null, hasCookie: request.headers.has('cookie'), newApiUser: request.headers.get('new-api-user'), body: undefined };
++    requests.push(observation);
++    if (url.origin !== origin) return Response.json({ code: 'FIXTURE_UNKNOWN_ORIGIN' }, { status: 502 });
++    if (url.pathname === '/api/v1/settings/public' && request.method === 'GET') return success({ site_name: '林夕 Sub2API fixture', registration_enabled: true, turnstile_enabled: false });
++    if (!user || observation.hasCookie || observation.newApiUser) return Response.json({ code: 'UNAUTHORIZED', message: 'Fixture requires only a valid Bearer access token' }, { status: 401 });
++    if (url.pathname === '/api/v1/auth/me' && request.method === 'GET') {
++      // The second user exercises the fork's check-in-status balance fallback.
++      return success({ id: returnedIds.get(user.id), username: user.username, email: `${user.username}@example.test`, status: 'active', balance: user.balance, ...(user.id === users[0].id ? { free_balance: user.free_balance } : {}) });
++    }
++    if (url.pathname === '/api/v1/check-in/status' && request.method === 'GET') return success(statusFor(user));
++    if (url.pathname === '/api/v1/check-in' && request.method === 'POST') {
++      observation.body = await request.json();
++      if (states.get(user.id).turnstile_required) return Response.json({ code: 'TURNSTILE_REQUIRED', message: 'Fixture requires captcha' }, { status: 400 });
++      if (ambiguousPost) return success({ reward_amount: 0.75 });
++      const already = states.get(user.id).checked_in_today;
++      states.get(user.id).checked_in_today = true;
++      if (!already) user.free_balance += 0.75;
++      return success({ ...statusFor(user), already_checked_in: already, reward_amount: already ? 0 : 0.75, today_pool: 'free' });
++    }
++    return Response.json({ code: 'FIXTURE_UNSUPPORTED_ENDPOINT' }, { status: 404 });
++  },
++  serviceBindings: { ASSETS: async () => new Response('fixture asset') }
++});
++const mf = new Miniflare(options);
++let hubCookie = '';
++const noCredentials = value => users.every(user => !JSON.stringify(value).includes(user.token));
++const request = (pathname, method = 'GET', body) => mf.dispatchFetch(`https://hub.example${pathname}`, {
++  method, headers: { ...(hubCookie ? { cookie: hubCookie } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
++  ...(body === undefined ? {} : { body: JSON.stringify(body) })
++});
++async function json(pathname, method = 'GET', body) {
++  const response = await request(pathname, method, body);
++  const value = await response.json();
++  assert.ok(noCredentials(value), `${pathname} must mask fixture access tokens`);
++  assert.ok(response.ok, `${pathname}: HTTP ${response.status}`);
++  return value;
++}
++const payload = user => ({ name: `林夕 fixture ${user.id}`, baseUrl: origin, panelType: 'sub2api', adapterId: 'sub2api', userId: user.id, authType: 'bearer', credential: user.token });
++const evict = () => mf.unsafeEvictDurableObject(workerName, 'CheckinHub', { name: 'main' });
++try {
++  const login = await request('/api/login', 'POST', { password: adminPassword });
++  check(login.ok, 'Sub2API fixture authenticates the compiled Workers API');
++  hubCookie = login.headers.get('set-cookie').split(';')[0];
++  const importToken = (await json('/api/import/token', 'POST')).token;
++  const importRequest = body => mf.dispatchFetch('https://hub.example/api/import/account', { method: 'POST', headers: { authorization: `Bearer ${importToken}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
++  const imported = [];
++  for (const user of users) {
++    const before = requests.length;
++    const response = await importRequest(payload(user));
++    const result = await response.json();
++    check(response.ok && result.result === 'created' && result.account.adapterId === 'sub2api', 'browser import selects the registered Sub2API adapter');
++    check(result.verification.checkinSupported === true && requests.slice(before).every(call => call.method === 'GET') && requests.slice(before).some(call => call.path === '/api/v1/auth/me' && call.identity === user.id), 'Sub2API import verifies identity and capability using GET only');
++    check(noCredentials(result), 'browser import response never returns its access token');
++    imported.push(result.account);
++  }
++  const raw = await mf.unsafeGetDurableObjectStorage(workerName, 'CheckinHub', { name: 'main' });
++  const stored = async () => JSON.parse((await raw.exec('SELECT value FROM hub_state ORDER BY id')).map(row => row.value).join(''));
++  const initial = await stored();
++  check(imported[0].id !== imported[1].id && initial.accounts.length === 2, 'same-site Sub2API users remain separate accounts');
++  check(noCredentials(initial) && initial.accounts.every(account => /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(account.credential)), 'each Sub2API access token is encrypted in SQLite');
++  check(initial.accounts.every(account => account.panelType === 'sub2api' && account.adapterId === 'sub2api' && account.authType === 'bearer'), 'Sub2API identity and protocol survive import normalization');
++  check(initial.accounts.every(account => account.balanceRaw === users.find(user => user.id === account.userId).balance + users.find(user => user.id === account.userId).free_balance && account.quotaPerUnit === 1), 'both balance pools persist in dollar units without New API quota conversion');
++  const beforeMismatch = requests.length;
++  const mismatchResponse = await importRequest({ ...payload(users[0]), userId: '999' });
++  const mismatch = await mismatchResponse.json();
++  check(mismatchResponse.status === 400 && /ID|身份|账号/.test(mismatch.error) && noCredentials(mismatch), 'mismatched imported user ID is rejected without exposing the token');
++  check((await stored()).accounts.length === 2 && requests.slice(beforeMismatch).every(call => call.method === 'GET'), 'failed identity verification saves no account and sends no write');
++  await evict();
++  for (const [index, account] of imported.entries()) {
++    const before = requests.length;
++    const result = await json(`/api/accounts/${account.id}/poll`, 'POST');
++    check(result.lastStatus === 'ok' && result.balanceRaw === users[index].balance + users[index].free_balance && requests.slice(before).filter(call => call.path !== '/api/v1/settings/public').every(call => call.identity === users[index].id && call.method === 'GET'), 'polling after eviction restores each user token and its own balance');
++    check(/免费/.test(result.balance) && /付费/.test(result.balance) && !('credential' in result), 'poll response shows separate balance pools and masks credentials');
++  }
++  const beforeAlready = requests.length;
++  const already = await json(`/api/accounts/${imported[1].id}/checkin`, 'POST');
++  check(already.lastCheckinStatus === 'already' && requests.slice(beforeAlready).every(call => call.method === 'GET'), 'an already checked-in account never submits a redundant POST');
++  const beforeSuccess = requests.length;
++  const signed = await json(`/api/accounts/${imported[0].id}/checkin`, 'POST');
++  const successfulCalls = requests.slice(beforeSuccess);
++  const posts = successfulCalls.filter(call => call.method === 'POST');
++  check(signed.lastStatus === 'ok' && signed.lastCheckinStatus === 'ok' && posts.length === 1 && posts[0].path === '/api/v1/check-in' && posts[0].identity === users[0].id, 'one eligible account signs in once through the Sub2API POST endpoint');
++  check(posts[0].body?.turnstile_token === '' && Object.keys(posts[0].body).length === 1, 'the normal sign-in body contains only the empty optional Turnstile token');
++  check(signed.balanceRaw === users[0].balance + users[0].free_balance && successfulCalls.findIndex(call => call.path === '/api/v1/check-in/status') < successfulCalls.findIndex(call => call.method === 'POST'), 'the adapter checks status before writing and returns the rewarded balance');
++  await evict();
++  const afterSuccess = (await json('/api/dashboard')).accounts.find(account => account.id === imported[0].id);
++  check(afterSuccess.lastCheckinStatus === 'ok' && afterSuccess.balanceRaw === signed.balanceRaw, 'successful Sub2API reward state persists across Durable Object eviction');
++  states.get(users[0].id).checked_in_today = false;
++  states.get(users[0].id).turnstile_required = true;
++  const beforeCaptcha = requests.length;
++  const captcha = await json(`/api/accounts/${imported[0].id}/checkin`, 'POST');
++  check(captcha.lastCheckinStatus === 'error' && requests.slice(beforeCaptcha).every(call => call.method === 'GET') && /验证|Turnstile/i.test(captcha.lastError || captcha.lastCheckinMessage), 'required captcha stops automatic sign-in before any POST');
++  states.get(users[0].id).turnstile_required = false;
++  ambiguousPost = true;
++  const beforeAmbiguous = requests.length;
++  const uncertain = await json(`/api/accounts/${imported[0].id}/checkin`, 'POST');
++  check(uncertain.lastCheckinStatus === 'error' && requests.slice(beforeAmbiguous).filter(call => call.method === 'POST').length === 1, 'a POST without confirmed checked_in_today never reports success or retries');
++  ambiguousPost = false;
++  returnedIds.set(users[0].id, 999);
++  const beforeWrongUser = requests.length;
++  const wrongUser = await json(`/api/accounts/${imported[0].id}/checkin`, 'POST');
++  check(wrongUser.lastCheckinStatus === 'error' && requests.slice(beforeWrongUser).every(call => call.method === 'GET'), 'identity mismatch during a later run stops sign-in before any write');
++  returnedIds.set(users[0].id, Number(users[0].id));
++  tokens.delete(users[0].token);
++  const beforeExpired = requests.length;
++  const expired = await json(`/api/accounts/${imported[0].id}/poll`, 'POST');
++  check(expired.lastStatus === 'error' && requests.slice(beforeExpired).every(call => call.method === 'GET'), 'expired Bearer credentials surface as an error without attempting credential refresh');
++  check(requests.every(call => !call.newApiUser && !call.hasCookie && call.path.startsWith('/api/v1/')), 'Sub2API never sends New API headers, cookies or legacy routes');
++  check(noCredentials(await json('/api/dashboard')) && noCredentials(await json('/api/logs')), 'dashboard and logs remain free of all Sub2API access tokens');
++  console.log(`Sub2API Workers checks passed: ${checks}`);
++} finally {
++  await mf.dispose();
++}
+--- /dev/null
 +++ b/cf/context.js
 @@ -0,0 +1,11 @@
 +import { AsyncLocalStorage } from 'node:async_hooks';
@@ -2107,7 +2513,7 @@
 -  "name": "site-points-hub",
 -  "version": "1.0.0",
 +  "name": "checkin-hub-workers",
-+  "version": "1.1.0-cf.1",
++  "version": "1.2.0-cf.1",
    "lockfileVersion": 3,
    "requires": true,
    "packages": {
@@ -2115,7 +2521,7 @@
 -      "name": "site-points-hub",
 -      "version": "1.0.0",
 +      "name": "checkin-hub-workers",
-+      "version": "1.1.0-cf.1",
++      "version": "1.2.0-cf.1",
        "dependencies": {
          "express": "^5.1.0"
        },
@@ -4280,7 +4686,7 @@
 -  "name": "checkin-hub",
 -  "version": "1.0.0",
 +  "name": "checkin-hub-workers",
-+  "version": "1.1.0-cf.1",
++  "version": "1.2.0-cf.1",
    "private": true,
    "type": "module",
    "repository": {
@@ -4297,7 +4703,7 @@
 +    "build": "npm run prepare:cf && wrangler deploy --dry-run --outdir .build",
 +    "deploy": "npm run prepare:cf && wrangler deploy",
 +    "test:upstream": "node --test test/*.test.js",
-+    "test:workers": "node cf-tests/runtime.mjs && node cf-tests/loginReward-runtime.mjs",
++    "test:workers": "node cf-tests/runtime.mjs && node cf-tests/loginReward-runtime.mjs && node cf-tests/sub2api-runtime.mjs",
 +    "test": "npm run test:upstream && npm run test:storage && npm run build && npm run test:workers",
 +    "test:storage": "node cf-tests/storage.mjs"
    },
@@ -4332,7 +4738,7 @@
      </article>`).join('') : `<article class="panel"><p>${activeFilter ? '这个标签下还没有站点。' : '还没有站点，先添加一个。'}</p></article>`;
  }
  
-@@ -275,26 +276,80 @@
+@@ -275,26 +276,81 @@
    catch (error) { alert(error.message); }
  };
  $('#add').onclick = () => { const form = $('#accountForm'); form.reset(); form.elements.id.value = ''; $('#accountSaveError').textContent = ''; toggleFields(); $('#editor').showModal(); };
@@ -4348,6 +4754,7 @@
 +function toggleFields() {
 +  const form = $('#accountForm');
 +  const custom = $('#panelType').value === 'generic';
++  if ($('#panelType').value === 'sub2api') form.elements.newapiAuthType.value = 'bearer';
 +  const loginReward = !custom && isLoginRewardUrl(form.elements.baseUrl.value);
 +  $('#simpleFields').classList.toggle('hidden', custom);
 +  $('#advancedFields').classList.toggle('hidden', !custom);
@@ -4367,7 +4774,7 @@
 +function accountFormValues(values) {
 +  const result = { ...values };
 +  if (result.panelType === 'generic') result.credential = result.genericCredential;
-+  else result.authType = result.newapiAuthType === 'bearer' ? 'bearer' : 'cookie';
++  else result.authType = result.panelType === 'sub2api' || result.newapiAuthType === 'bearer' ? 'bearer' : 'cookie';
 +  delete result.genericCredential;
 +  delete result.newapiAuthType;
 +  if (result.panelType !== 'generic' && isLoginRewardUrl(result.baseUrl)) {
@@ -4420,7 +4827,7 @@
  window.openServerBrowser = async id => {
    const browserWindow = window.open('about:blank', 'sitePointsServerBrowser');
    try {
-@@ -390,6 +445,12 @@
+@@ -390,6 +446,12 @@
  window.removeAccount = async id => { if (confirm('确定删除这个站点？')) { await api(`/api/accounts/${id}`, { method: 'DELETE' }); load(); } };
  async function runBatch(action, button) {
    const targets = activeFilter ? accounts.filter(account => (account.tags || []).includes(activeFilter)) : [...accounts];
@@ -4433,7 +4840,7 @@
    if (!targets.length) return alert('当前筛选下没有可执行的站点。');
    const original = button.textContent; let ok = 0; let failed = 0; button.disabled = true;
    try {
-@@ -400,7 +461,7 @@
+@@ -400,7 +462,7 @@
        try { const result = await api(`/api/accounts/${account.id}/${action}`, { method: 'POST' }); result.lastStatus === 'error' ? failed += 1 : ok += 1; }
        catch { failed += 1; }
      }
@@ -4460,7 +4867,15 @@
      <section class="filter-panel"><strong>标签筛选</strong><div id="filterTags" class="poll-tags"></div><span class="hint">筛选后直接拖动卡片，调整站点及轮询顺序。</span></section>
      <section class="filter-panel import-panel"><strong>浏览器导入</strong><span id="importTokenStatus" class="hint">加载中…</span><button id="genImportToken">生成导入 Token</button><button id="revokeImportToken" class="ghost hidden">吊销</button><label class="import-setting"><input type="checkbox" id="autoCheckinOnImport" checked> 浏览器导入后自动加入签到队列</label><span class="hint">在浏览器扩展中填入积分台地址与导入 Token，即可把已登录的 New API / One API 站点一键收编。</span><div id="importTokenValue" class="import-token-value hidden"></div><div id="importRecords" class="poll-tags"></div></section>
      <div class="actions"><button id="pollAll">刷新筛选站点</button><button id="checkinAll" class="secondary">签到筛选站点</button><span id="batchProgress" class="batch-progress"></span><button id="add" class="ghost">＋ 添加站点</button></div>
-@@ -54,15 +54,23 @@
+@@ -47,22 +47,30 @@
+   <form id="accountForm">
+     <h2>添加站点</h2><input name="id" type="hidden">
+     <div class="grid">
+-      <label>面板类型<select name="panelType" id="panelType"><option value="auto">自动识别（推荐）</option><option value="newapi">New API / One API</option><option value="generic">自定义 JSON API</option></select></label>
++      <label>面板类型<select name="panelType" id="panelType"><option value="auto">自动识别（推荐）</option><option value="newapi">New API / One API</option><option value="sub2api">Sub2API（林夕等）</option><option value="generic">自定义 JSON API</option></select></label>
+       <label>余额币种<select name="currency"><option value="auto">跟随站点（推荐）</option><option value="cny">人民币 ¥</option><option value="usd">美元 $</option><option value="raw">原始积分</option></select></label>
+     </div>
+     <label>显示名称<input name="name" required placeholder="例如：星期五"></label>
      <label>站点地址<input name="baseUrl" type="url" required placeholder="https://api.example.com"></label>
      <label>公开邀请链接<input name="inviteUrl" type="url" placeholder="https://example.com/register?aff=...；留空则不公开"></label>
      <p class="hint">公开页只显示上面的“显示名称”，不会暴露站点地址、余额、凭据、Key 或模型信息。</p>
@@ -4487,6 +4902,14 @@
      </div>
      <label>价格 Cookie<input name="pricingCookie" class="credential" type="password" placeholder="完整 session=…；仅价格接口使用，留空则保留"></label>
      <p class="hint">所有面板类型都可填写；仅用于读取模型价格，不影响余额、签到和网关认证。</p>
+@@ -85,6 +93,6 @@
+   <div id="modelCategories" class="model-categories"></div>
+   <div id="modelChoices" class="model-choices"></div>
+ </dialog>
+-<script src="/app.js?v=20260906-40"></script>
++<script src="/app.js?v=20261205-120"></script>
+ </body>
+ </html>
 --- /dev/null
 +++ b/scripts/prepare.mjs
 @@ -0,0 +1,10 @@
@@ -4693,21 +5116,26 @@
    return {
      balance: formatQuota(rawBalance, statusData, account.currency || 'auto'),
      rawBalance,
-@@ -97,12 +127,19 @@
+@@ -95,14 +125,22 @@
+ 
+ export function buildImportPayload(body = {}) {
    const baseUrl = String(body.baseUrl || '').trim().replace(/\/+$/, '');
-   const requestedAdapter = String(body.adapterId || '').trim();
+-  const requestedAdapter = String(body.adapterId || '').trim();
++  const requestedAdapter = body.panelType === 'sub2api' ? 'sub2api' : String(body.adapterId || '').trim();
    const knownAdapter = requestedAdapter && getRegistry().get(requestedAdapter) ? requestedAdapter : '';
++  const sub2api = knownAdapter === 'sub2api';
 +  const authType = body.authType === 'bearer' ? 'bearer' : 'cookie';
 +  const credential = String(body.credential || '').trim();
    return {
      baseUrl,
-     panelType: body.panelType === 'generic' ? 'generic' : 'newapi',
+-    panelType: body.panelType === 'generic' ? 'generic' : 'newapi',
++    panelType: sub2api ? 'sub2api' : body.panelType === 'generic' ? 'generic' : 'newapi',
      adapterId: knownAdapter,
 -    userId: String(body.userId || '').replace(/\D/g, '').slice(0, 20),
 -    credential: String(body.credential || '').replace(/^Cookie:\s*/i, '').trim().slice(0, 8192),
 +    userId: normalizeUserId(body.userId),
 +    authType,
-+    browserCookie: authType === 'bearer' ? normalizeBrowserCookie(body.browserCookie) : '',
++    browserCookie: !sub2api && authType === 'bearer' ? normalizeBrowserCookie(body.browserCookie) : '',
 +    browserUserAgent: normalizeBrowserUserAgent(body.browserUserAgent),
 +    credential: (authType === 'bearer'
 +      ? credential.replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '')
@@ -4715,7 +5143,7 @@
      name: String(body.name || '').trim().slice(0, 60),
      tags: sanitizedTags(body.tags)
    };
-@@ -143,17 +180,29 @@
+@@ -143,37 +181,55 @@
    }
  
    app.get('/api/import/check', importAuth, (req, res) => {
@@ -4750,12 +5178,16 @@
        await safeUrl(payload.baseUrl, '/');
      } catch (error) {
        return res.status(400).json({ error: `站点地址无效：${error.message}` });
-@@ -163,15 +212,18 @@
+     }
+     if (!payload.credential) return res.status(400).json({ error: '缺少登录凭据' });
+-    if (payload.panelType === 'newapi' && !payload.userId) return res.status(400).json({ error: '缺少用户 ID：请在扩展中补填数字用户 ID' });
++    if (['newapi', 'sub2api'].includes(payload.panelType) && !payload.userId) return res.status(400).json({ error: '缺少用户 ID：请在扩展中补填数字用户 ID' });
  
      const probe = {
-       baseUrl: payload.baseUrl, panelType: payload.panelType, userId: payload.userId,
+-      baseUrl: payload.baseUrl, panelType: payload.panelType, userId: payload.userId,
 -      authType: 'cookie', headerName: '', refreshMode: 'http', currency: 'auto',
 -      credential: encrypt(payload.credential)
++      baseUrl: payload.baseUrl, panelType: payload.panelType, adapterId: payload.adapterId, userId: payload.userId,
 +      authType: payload.authType, authTypeVerified: true, headerName: '', refreshMode: 'http', currency: 'auto',
 +      credential: encrypt(payload.credential),
 +      browserCookie: encrypt(payload.browserCookie), browserUserAgent: payload.browserUserAgent
@@ -4771,9 +5203,15 @@
 +          throw new Error('所选适配器不支持该登录认证方式');
 +        }
          const result = await adapter.run(createAdapterContext(probe, { dryRun: true }), probe, 'poll');
-         verification = { balance: result.balance, rawBalance: result.rawBalance, checkinSupported: await probeCheckinEndpoint(probe) };
+-        verification = { balance: result.balance, rawBalance: result.rawBalance, checkinSupported: await probeCheckinEndpoint(probe) };
++        const capability = payload.adapterId === 'sub2api'
++          ? await adapter.getCheckinStatus(createAdapterContext(probe, { dryRun: true })).catch(() => ({ supported: null }))
++          : { supported: await probeCheckinEndpoint(probe) };
++        verification = { balance: result.balance, rawBalance: result.rawBalance, quotaPerUnit: result.quotaPerUnit, checkinSupported: capability.supported };
        } else {
-@@ -187,12 +239,20 @@
+         verification = await verifyImportedAccount(probe);
+       }
+@@ -187,23 +243,33 @@
          try {
            resolve(mutateStore(db => {
              const now = new Date().toISOString();
@@ -4788,6 +5226,7 @@
                name: payload.name || old?.name || payload.baseUrl.replace(/^https?:\/\//, ''),
                userId: payload.userId || old?.userId || '',
 -              credential: encrypt(payload.credential),
++              panelType: payload.panelType,
 +              credential: probe.credential,
 +              browserCookie: probe.browserCookie,
 +              browserUserAgent: payload.browserUserAgent,
@@ -4797,7 +5236,20 @@
                adapterId: payload.adapterId || (payload.panelType === 'generic' ? 'generic-json' : 'new-api'),
                tags: [...new Set([...(old?.tags || []), ...payload.tags])].slice(0, 10),
                source: 'browser-import',
-@@ -237,6 +297,10 @@
+               checkinSupported: verification.checkinSupported,
+               balance: verification.balance,
+               balanceRaw: verification.rawBalance,
++              ...(verification.quotaPerUnit ? { quotaPerUnit: verification.quotaPerUnit } : {}),
+               lastStatus: 'ok', lastError: '', lastErrorKind: '', lastCheckedAt: now
+             };
+             let account;
+             if (old) {
+-              account = { ...old, ...shared, quotaPerUnit: old.quotaPerUnit, updatedAt: now };
++              account = { ...old, ...shared, updatedAt: now };
+               db.accounts[db.accounts.indexOf(old)] = account;
+             } else {
+               account = {
+@@ -237,6 +303,10 @@
        });
      });
      if (outcome.error) return res.status(400).json({ error: outcome.error });
@@ -4808,7 +5260,7 @@
  
      recordImport(outcome.account.name, payload.baseUrl, outcome.result, verification.balance);
      mutateStore(db => { if (db.importToken) db.importToken.lastUsedAt = new Date().toISOString(); });
-@@ -245,8 +309,8 @@
+@@ -245,8 +315,8 @@
        result: outcome.result,
        existed: outcome.result !== 'created',
        autoTagged: Boolean(outcome.autoTagged),
@@ -5101,6 +5553,15 @@
    const previousBalanceRaw = account.balanceRaw;
    const startedAt = new Date().toISOString();
    let run;
+@@ -450,7 +517,7 @@
+         billing: 'call', price: account.modelPrice.price, priceUnit: account.modelPrice.priceUnit
+       });
+     }
+-    account.detectedType = account.panelType === 'generic' ? 'generic' : 'newapi';
++    account.detectedType = account.panelType === 'generic' ? 'generic' : adapter.id === 'sub2api' ? 'sub2api' : 'newapi';
+     account.adapterId = adapter.id;
+     account.lastStatus = 'ok';
+     account.lastError = '';
 @@ -472,6 +539,11 @@
      account.lastError = error.message;
      account.lastErrorKind = kind;
@@ -5207,15 +5668,16 @@
  });
  app.get('/api/stats', auth, (_req, res) => {
    const db = readStore();
-@@ -96,15 +103,50 @@
+@@ -96,15 +103,52 @@
    const b = req.body;
    if (!b.name || !b.baseUrl) return res.status(400).json({ error: '名称和站点地址必填' });
    const db = readStore(); const old = b.id && db.accounts.find(x => x.id === b.id);
 +  const panelType = b.panelType || old?.panelType || 'auto';
 +  const oldAuthType = old && (old.panelType === 'generic' ? old.authType || 'bearer' : newApiAuthType(old));
-+  const authType = b.authType || oldAuthType || (panelType === 'generic' ? 'bearer' : 'cookie');
++  const authType = b.authType || oldAuthType || (['generic', 'sub2api'].includes(panelType) ? 'bearer' : 'cookie');
 +  const allowedAuthTypes = panelType === 'generic' ? ['bearer', 'cookie', 'header', 'none'] : ['bearer', 'cookie'];
 +  if (!allowedAuthTypes.includes(authType)) return res.status(400).json({ error: '所选面板不支持此认证方式' });
++  if (panelType === 'sub2api' && (authType !== 'bearer' || !/^\d{1,20}$/.test(String(b.userId || '')))) return res.status(400).json({ error: 'Sub2API 需要 Bearer 登录令牌和数字用户 ID，请用新版扩展扫描导入' });
 +  let credential = String(b.credential || '').trim();
 +  if (authType === 'bearer') credential = credential.replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '').trim();
 +  if (authType === 'cookie') credential = credential.replace(/^Cookie:\s*/i, '').trim();
@@ -5227,7 +5689,7 @@
 +    if (b.browserCookie !== undefined) browserCookie = encrypt(normalizeBrowserCookie(b.browserCookie));
 +    if (b.browserUserAgent !== undefined) browserUserAgent = normalizeBrowserUserAgent(b.browserUserAgent);
 +  } catch (error) { return res.status(400).json({ error: error.message }); }
-+  if (authType !== 'bearer' || panelType === 'generic') browserCookie = '';
++  if (authType !== 'bearer' || ['generic', 'sub2api'].includes(panelType)) browserCookie = '';
 +  if (panelType === 'generic') browserUserAgent = '';
 +  const loginRewardSite = panelType !== 'generic' && isLoginRewardSite(b.baseUrl);
 +  const sameLoginIdentity = old && loginRewardSite && sameOrigin(old.baseUrl, b.baseUrl) && String(old.userId || '').trim() === String(b.userId || '').trim();
@@ -5246,6 +5708,7 @@
 +    ...old, id: old?.id || crypto.randomUUID(), name: b.name.trim(), baseUrl: b.baseUrl.trim().replace(/\/$/, ''), inviteUrl: b.inviteUrl?.trim() || '', modelBaseUrl: b.modelBaseUrl?.trim().replace(/\/$/, '') || '', panelType, currency: b.currency || 'auto', userId: b.userId?.trim() || '', modelName: b.modelName !== undefined ? b.modelName.trim() : old?.modelName || '', tags: [...new Set(tags.map(x => String(x).trim()).filter(Boolean))].slice(0, 10), balancePath: b.balancePath?.trim() || '', balanceField: b.balanceField || 'balance', balanceDivisor: b.balanceDivisor || '1', checkinPath: b.checkinPath?.trim() || '', checkinMethod: b.checkinMethod || 'POST', authType, authTypeVerified: true, headerName: b.headerName || '', refreshPath: b.refreshPath?.trim() || '', refreshMode: b.refreshMode === 'browser' ? 'browser' : 'http', enabled: b.enabled !== false,
 +    credential: credential ? encrypt(credential) : old?.credential || '',
 +    browserCookie, browserUserAgent, loginUsername, loginPassword, loginRewardEnabled,
++    adapterId: panelType === 'sub2api' ? 'sub2api' : old?.adapterId === 'sub2api' ? (panelType === 'generic' ? 'generic-json' : 'new-api') : old?.adapterId || '',
      refreshCookie: b.refreshCookie ? encrypt(b.refreshCookie.replace(/^Cookie:\s*/i, '')) : old?.refreshCookie || '',
      pricingCookie: b.pricingCookie ? encrypt(b.pricingCookie.replace(/^Cookie:\s*/i, '')) : old?.pricingCookie || '',
      apiKey: b.apiKey ? encrypt(b.apiKey.replace(/^Bearer\s+/i, '')) : old?.apiKey || '', updatedAt: new Date().toISOString()
@@ -5260,7 +5723,7 @@
    if (old) db.accounts[db.accounts.indexOf(old)] = account; else db.accounts.push(account);
    writeStore(db); res.json({ ok: true, id: account.id });
  });
-@@ -177,33 +219,8 @@
+@@ -177,33 +221,8 @@
      res.json(await openBrowserLogin(url.href));
    } catch (e) { res.status(503).json({ error: e.message }); }
  });
@@ -5371,7 +5834,7 @@
 --- /dev/null
 +++ b/src/version.js
 @@ -0,0 +1 @@
-+export const APP_VERSION = '1.1.0-cf.1';
++export const APP_VERSION = '1.2.0-cf.1';
 --- /dev/null
 +++ b/test/accountAuth.test.js
 @@ -0,0 +1,169 @@
@@ -5952,7 +6415,7 @@
    assert.equal(response.status, 200);
    assert.equal(response.body.name, '糖糕站改名');
  });
-@@ -247,3 +275,245 @@
+@@ -247,3 +275,286 @@
    assert.equal(legacy.adapterId, 'new-api');
    assert.equal(legacy.source, 'browser-import');
  });
@@ -6198,6 +6661,47 @@
 +    assert.equal(remoteRequests.length, 0);
 +  }
 +});
++
++test('Sub2API imports verify identity, preserve dollar units, and never probe New API routes', async () => {
++  const oldImportSetting = readStore().settings?.autoCheckinOnImport;
++  mutateStore(db => { db.settings.autoCheckinOnImport = true; });
++  upstream.set('/api/v1/auth/me', { status: 200, body: { code: 0, data: { id: 712, username: 'fixture', balance: 35.35, free_balance: 684.77 } } });
++  upstream.set('/api/v1/check-in/status', { status: 200, body: { code: 0, data: { enabled: true, checked_in_today: true, turnstile_required: false, balance: 35.35, free_balance: 684.77 } } });
++  const payload = { name: 'Sub2API fixture', baseUrl: 'https://example.com', panelType: 'sub2api', adapterId: 'sub2api', userId: '712', authType: 'bearer', credential: 'fixture-sub2api-import-token', browserCookie: 'unneeded=fixture' };
++  remoteRequests.length = 0;
++  try {
++    const imported = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify(payload) });
++    assert.equal(imported.status, 200, JSON.stringify(imported.body));
++    assert.equal(imported.body.account.adapterId, 'sub2api');
++    assert.equal(imported.body.autoTagged, true);
++    const saved = readStore().accounts.find(a => a.id === imported.body.account.id);
++    assert.equal(saved.panelType, 'sub2api');
++    assert.equal(saved.quotaPerUnit, 1);
++    assert.match(saved.balance, /684\.77/);
++    assert.match(saved.balance, /35\.35/);
++    assert.ok(Math.abs(saved.balanceRaw - 720.12) < 0.000001);
++    assert.notEqual(saved.credential, payload.credential);
++    assert.equal(decrypt(saved.browserCookie), '');
++    assert.ok(remoteRequests.every(r => r.method === 'GET' && ['/api/v1/auth/me', '/api/v1/check-in/status'].includes(r.path)));
++    assert.ok(remoteRequests.every(r => r.headers.get('authorization') === `Bearer ${payload.credential}` && !r.headers.has('cookie') && !r.headers.has('new-api-user')));
++    const before = readStore().accounts;
++    const wrongIdentity = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...payload, userId: '713' }) });
++    assert.equal(wrongIdentity.status, 400);
++    assert.deepEqual(readStore().accounts, before);
++    const updated = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...payload, name: 'updated' }) });
++    assert.equal(updated.body.result, 'updated');
++    assert.equal(updated.body.account.id, saved.id);
++    assert.equal(readStore().accounts.find(a => a.id === saved.id).quotaPerUnit, 1);
++    for (const change of [{ authType: 'cookie' }, { userId: '' }]) {
++      const invalid = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...payload, ...change }) });
++      assert.equal(invalid.status, 400);
++    }
++  } finally {
++    upstream.delete('/api/v1/auth/me');
++    upstream.delete('/api/v1/check-in/status');
++    mutateStore(db => { db.settings.autoCheckinOnImport = oldImportSetting; });
++  }
++});
 --- /dev/null
 +++ b/test/browserSession.test.js
 @@ -0,0 +1,18 @@
@@ -6238,7 +6742,7 @@
  });
  
  test('marks non-panel sites as unsupported', () => {
-@@ -139,3 +140,62 @@
+@@ -139,3 +140,83 @@
    assert.equal(site.status, 'unsupported');
    assert.match(describeSite(site), /非支持站点/);
  });
@@ -6301,9 +6805,30 @@
 +    assert.equal(site.checkinSupported, true);
 +  }
 +});
++
++test('Sub2API treats CAPTCHA and disabled check-in as distinct from an available daily action', () => {
++  const probe = { origin: 'https://k40.shengqainbang.cn', title: '林夕', protocol: 'sub2api', self: { status: 200, data: { code: 0, data: { id: 42, balance: 2 } } } };
++  const captcha = detectSite({ ...probe, checkin: { status: 200, data: { code: 0, data: { enabled: true, turnstile_required: true, checked_in_today: false } } } });
++  assert.equal(captcha.importable, true);
++  assert.equal(captcha.checkinNeedsVerification, true);
++  assert.match(describeSite(captcha), /需要网页验证码/);
++  const disabled = detectSite({ ...probe, checkin: { status: 200, data: { code: 0, data: { enabled: false } } } });
++  assert.equal(disabled.checkinSupported, false);
++  assert.match(describeSite(disabled), /不可签到/);
++  const denied = detectSite({ ...probe, checkin: { status: 401, data: { code: 'UNAUTHORIZED', data: { enabled: true } } } });
++  assert.equal(denied.checkinSupported, null);
++});
++
++test('Sub2API never imports cached, malformed, or business-rejected identity and balances', () => {
++  for (const [code, data] of [[401, { id: 42, balance: 5 }], [0, { id: 42, balance: null }], [0, { id: 42, balance: '' }], [0, { id: 'invalid', balance: 5 }], [0, { id: 42, balance: 'NaN' }]]) {
++    const site = detectSite({ origin: 'https://k40.shengqainbang.cn', protocol: 'sub2api', self: { status: 200, data: { code, data } }, userId: '42' });
++    assert.equal(site.importable, false);
++    assert.equal(site.loggedIn, false);
++  }
++});
 --- /dev/null
 +++ b/test/extensionScan.test.js
-@@ -0,0 +1,768 @@
+@@ -0,0 +1,916 @@
 +import test from 'node:test';
 +import assert from 'node:assert/strict';
 +import fs from 'node:fs';
@@ -7072,6 +7597,154 @@
 +  assert.equal(popup.getResults()[0].authCredential, 'fixture-corrected-manual-token');
 +  assert.equal(hubRequests, 0);
 +});
++
++test('Linxi Sub2API probes the verified Bearer API directly without exhausting New API routes', async () => {
++  const token = 'fixture-sub2api-access-token';
++  const calls = [];
++  const probe = makeProbe(async (path, options) => {
++    calls.push({ path, method: options.method, headers: options.headers });
++    assert.equal(options.headers.authorization, `Bearer ${token}`);
++    assert.equal(options.headers['new-api-user'], undefined);
++    if (path === '/api/v1/auth/me') return response({ code: 0, data: { id: 84, username: 'linxi', balance: 35.35 } });
++    if (path === '/api/v1/check-in/status') return response({ code: 0, data: { enabled: true, checked_in_today: true, free_balance: 684.77, balance: 35.35, turnstile_required: false } });
++    throw new Error(`Unexpected route ${path}`);
++  }, { localStorage: fixtureStorage([['auth_token', token], ['auth_user', JSON.stringify({ id: 42, balance: 100 })], ['refresh_token', 'fixture-private-refresh-token']]) }, 'https://k40.shengqainbang.cn');
++  const result = await probe('https://hub.example');
++  assert.deepEqual(calls.map(({ path, method }) => ({ path, method })), [
++    { path: '/api/v1/auth/me', method: 'GET' }, { path: '/api/v1/check-in/status', method: 'GET' }
++  ]);
++  assert.equal(calls[0].headers['X-User-UI-Request'], '1');
++  assert.equal(result.authCredential, token);
++  assert.equal(result.authDiagnostics.bearerAttempts, 1);
++  assert.equal(result.authDiagnostics.cookieAttempts, 0);
++  assert.equal(result.userId, '84');
++  const site = detectSite(result);
++  assert.equal(site.panelType, 'sub2api');
++  assert.equal(site.adapterId, 'sub2api');
++  assert.equal(site.importable, true);
++  assert.equal(site.balance, '免费 $684.77 · 付费 $35.35');
++  assert.match(describeSite(site), /Sub2API.*今日已签到/);
++  assert.ok(!JSON.stringify(result).includes('fixture-private-refresh-token'));
++});
++
++test('Sub2API storage markers route an unknown host without trusting cached account data', async () => {
++  const token = 'fixture-sub2api-rejected';
++  const calls = [];
++  const probe = makeProbe(async path => { calls.push(path); return response({ code: 'UNAUTHORIZED', message: `Invalid ${token}` }, 401); }, {
++    localStorage: fixtureStorage([['sub2api_locale', 'zh'], ['auth_user', JSON.stringify({ id: 42, balance: 100 })], ['auth_token', token]])
++  });
++  const result = await probe('https://hub.example');
++  assert.deepEqual(calls, ['/api/v1/auth/me']);
++  assert.equal(detectSite(result).loggedIn, false);
++  assert.equal(detectSite(result).status, 'unauthenticated');
++  assert.equal(result.authCredential, '');
++  assert.ok(!JSON.stringify(result).includes(token));
++});
++
++test('Sub2API rejects failed business responses and refresh tokens without exporting either', async () => {
++  let calls = 0;
++  const token = 'fixture-sub2api-business-failure';
++  const probe = makeProbe(async () => { calls++; return response({ code: 401, message: `Rejected ${token}`, data: { id: 42, balance: 100 } }); }, {
++    localStorage: fixtureStorage([['auth_token', token], ['refresh_token', 'fixture-sub2api-refresh-only']])
++  }, 'https://k40.shengqainbang.cn');
++  const result = await probe('https://hub.example');
++  assert.equal(calls, 1);
++  assert.equal(result.authCredential, '');
++  assert.equal(detectSite(result).importable, false);
++  assert.ok(!JSON.stringify(result).includes(token));
++  const missingToken = makeProbe(async () => { throw new Error('Refresh token must never authenticate'); }, {
++    localStorage: fixtureStorage([['refresh_token', 'fixture-sub2api-refresh-only'], ['auth_user', JSON.stringify({ id: 42, balance: 100 })]])
++  }, 'https://k40.shengqainbang.cn');
++  const missingResult = await missingToken('https://hub.example');
++  assert.equal(missingResult.authDiagnostics.bearerAttempts, 0);
++  assert.equal(detectSite(missingResult).status, 'unauthenticated');
++});
++
++test('Sub2API identity read timeouts name the correct endpoint and preserve no credentials', { timeout: 1000 }, async () => {
++  const probe = makeProbe(() => new Promise(() => {}), {
++    localStorage: fixtureStorage([['auth_token', 'fixture-sub2api-timeout']])
++  }, 'https://k40.shengqainbang.cn');
++  const result = await probe('https://hub.example', { requestTimeoutMs: 5, totalTimeoutMs: 25 });
++  assert.equal(result.timedOut, true);
++  assert.equal(result.authCredential, '');
++  assert.match(detectSite(result).error, /Sub2API.*\/api\/v1\/auth\/me.*超时/);
++});
++
++test('Sub2API optional check-in timeout preserves verified user and exact monetary balance', { timeout: 1000 }, async () => {
++  const probe = makeProbe(async path => path === '/api/v1/auth/me'
++    ? response({ code: 0, data: { id: 42, balance: '0', free_balance: '123.45' } }) : new Promise(() => {}), {
++    localStorage: fixtureStorage([['auth_token', 'fixture-sub2api-slow-checkin']])
++  }, 'https://k40.shengqainbang.cn');
++  const result = await probe('https://hub.example', { requestTimeoutMs: 5, totalTimeoutMs: 25 });
++  const site = detectSite(result);
++  assert.equal(site.importable, true);
++  assert.equal(site.balance, '免费 $123.45 · 付费 $0.00');
++  assert.equal(site.checkinSupported, null);
++});
++
++test('Sub2API manual Authorization validates only the supplied token and origin guard precedes all requests', async () => {
++  const headers = [];
++  const probe = makeProbe(async (path, options) => {
++    headers.push(options.headers.authorization);
++    return response({ code: 0, data: path.endsWith('/me') ? { id: 42, balance: 5 } : { enabled: true } });
++  }, { localStorage: fixtureStorage([['auth_token', 'fixture-sub2api-stale']]) }, 'https://k40.shengqainbang.cn');
++  const mismatch = await probe('https://hub.example', { expectedOrigin: 'https://other.example', authorization: 'fixture-manual-secret' });
++  assert.equal(mismatch.originMismatch, true);
++  assert.equal(headers.length, 0);
++  const result = await probe('https://hub.example', { expectedOrigin: 'https://k40.shengqainbang.cn', authorization: 'Bearer fixture-manual-secret' });
++  assert.equal(result.authCredential, 'fixture-manual-secret');
++  assert.deepEqual(headers, ['Bearer fixture-manual-secret', 'Bearer fixture-manual-secret']);
++});
++
++test('Sub2API import carries the verified adapter and identity without collecting browser cookies', async () => {
++  const token = 'fixture-sub2api-import-token';
++  const subFixture = { ...fixture, protocol: 'sub2api', authType: 'bearer', authCredential: token,
++    self: { status: 200, data: { code: 0, data: { id: 42, balance: 35.35 } } },
++    checkin: { status: 200, data: { code: 0, data: { enabled: true } } } };
++  let payload;
++  const popup = await makePopup({
++    inject(request, callback) {
++      if (request.args[1].authorization) assert.equal(request.args[1].authorization, token);
++      callback([{ result: subFixture }]);
++    },
++    fetch: async (url, options) => {
++      if (url.includes('/check?')) return { status: 200, json: async () => ({ exists: false }) };
++      payload = JSON.parse(options.body);
++      return { status: 200, json: async () => ({ result: 'created' }) };
++    }
++  });
++  await popup.runScan('current');
++  assert.ok(!popup.node('#results').innerHTML.includes(token));
++  await popup.importSelected();
++  assert.equal(payload.adapterId, 'sub2api');
++  assert.equal(payload.panelType, 'sub2api');
++  assert.equal(payload.userId, '42');
++  assert.equal(payload.credential, token);
++  assert.equal(popup.calls.cookies, 0);
++  assert.equal(payload.browserCookie, '');
++  assert.match(popup.node('#importStatus').textContent, /登录令牌过期后，请重新登录网站并再次导入。/);
++});
++
++test('Sub2API failure redacts its login token even after unrelated storage tokens fill the generic limit', async () => {
++  const token = 'fixture-fourth-sub2api-token';
++  const probe = makeProbe(async () => response({ code: 'UNAUTHORIZED', message: `Rejected ${token}` }, 401), {
++    localStorage: fixtureStorage([['token', 'fixture-unrelated-token'], ['access_token', 'fixture-unrelated-access'], ['authorization', 'fixture-unrelated-auth'], ['auth_token', token]])
++  }, 'https://k40.shengqainbang.cn');
++  const result = await probe('https://hub.example');
++  assert.equal(result.authCredential, '');
++  assert.ok(!JSON.stringify(result).includes(token));
++});
++
++test('a generic auth_token alone does not reroute another panel to Sub2API', async () => {
++  const paths = [];
++  const probe = makeProbe(async path => {
++    paths.push(path);
++    return response(path === '/api/status' ? fixture.status.data : path === '/api/user/self' ? fixture.self.data : { success: true });
++  }, { localStorage: fixtureStorage([['auth_token', 'fixture-other-panel-token']]) });
++  const result = await probe('https://hub.example');
++  assert.equal(detectSite(result).panelType, 'newapi');
++  assert.ok(paths.every(path => !path.startsWith('/api/v1/')));
++});
 --- /dev/null
 +++ b/test/fixtures/anyrouter-challenge.html
 @@ -0,0 +1 @@
@@ -7337,6 +8010,178 @@
 +  } };
 +  await assert.rejects(newApi.checkin(ctx), /Unauthorized/);
 +  assert.deepEqual(requests, [{ path: '/api/user/sign_in', method: 'POST' }]);
++});
+--- /dev/null
++++ b/test/sub2api.test.js
+@@ -0,0 +1,169 @@
++import test, { after } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import dns from 'node:dns/promises';
++
++process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'sph-sub2api-'));
++process.env.APP_SECRET = 'fixture-sub2api-encryption';
++const { encrypt } = await import('../src/store.js');
++const { createAdapterContext } = await import('../adapters/context.js');
++const adapter = (await import('../adapters/sub2api.js')).default;
++const realFetch = globalThis.fetch;
++const realLookup = dns.lookup;
++dns.lookup = async () => [{ address: '93.184.216.34', family: 4 }];
++after(() => { globalThis.fetch = realFetch; dns.lookup = realLookup; });
++
++const credential = 'fixture-private-sub2api-token';
++const account = () => ({ baseUrl: 'https://example.com', userId: '42', panelType: 'sub2api', adapterId: 'sub2api', authType: 'bearer', credential: encrypt(credential) });
++const user = { id: 42, username: 'fixture', balance: 35.35, free_balance: 684.77 };
++const status = { enabled: true, checked_in_today: false, turnstile_required: false, balance: 35.35, free_balance: 684.77 };
++const envelope = data => Response.json({ code: 0, message: 'success', data });
++
++function setup(respond) {
++  const calls = [];
++  globalThis.fetch = async (input, init = {}) => {
++    const call = { path: new URL(input).pathname, origin: new URL(input).origin, method: init.method || 'GET', headers: new Headers(init.headers), body: init.body ? JSON.parse(init.body) : null, redirect: init.redirect };
++    calls.push(call);
++    const response = await respond?.(call);
++    if (response) return response;
++    if (call.path === '/api/v1/auth/me') return envelope(user);
++    if (call.path === '/api/v1/check-in/status') return envelope(status);
++    if (call.path === '/api/v1/check-in') return envelope({ ...status, checked_in_today: true, reward_amount: 80, free_balance: 764.77 });
++    if (call.path === '/api/v1/settings/public') return envelope({ site_name: 'Fixture', version: '0.2.18', registration_enabled: true, server_timezone: 'Asia/Shanghai' });
++    throw new Error(`Unexpected path ${call.path}`);
++  };
++  return calls;
++}
++
++const run = (action = 'poll', overrides = {}, contextOptions = {}) => {
++  const saved = { ...account(), ...overrides };
++  return adapter.run(createAdapterContext(saved, contextOptions), saved, action);
++};
++
++test('Sub2API reads and verifies user identity and reports both USD pools without quota conversion', async () => {
++  const calls = setup();
++  const result = await run();
++  assert.equal(result.balance, '免费 $684.77 · 付费 $35.35');
++  assert.ok(Math.abs(result.rawBalance - 720.12) < 0.000001);
++  assert.equal(result.quotaPerUnit, 1);
++  assert.deepEqual(calls.map(call => call.path), ['/api/v1/auth/me']);
++  assert.equal(calls[0].headers.get('authorization'), `Bearer ${credential}`);
++  assert.equal(calls[0].headers.get('x-user-ui-request'), '1');
++  assert.equal(calls[0].headers.get('cookie'), null);
++  assert.equal(calls[0].headers.get('new-api-user'), null);
++  assert.equal(calls[0].redirect, 'manual');
++  assert.ok(!JSON.stringify(result).includes(credential));
++});
++
++test('free balance may come from the optional fork status endpoint, which never blocks core balance reads', async () => {
++  for (const unavailable of [false, true]) {
++    const calls = setup(call => {
++      if (call.path === '/api/v1/auth/me') return envelope({ id: 42, balance: 35.35 });
++      if (unavailable && call.path === '/api/v1/check-in/status') return new Response('Not Found', { status: 404 });
++    });
++    const result = await run();
++    assert.equal(result.balance, unavailable ? '$35.35' : '免费 $684.77 · 付费 $35.35');
++    assert.ok(calls.every(call => call.method === 'GET'));
++  }
++});
++
++test('wrong identity blocks both polling and any attempted check-in write', async () => {
++  for (const action of ['poll', 'checkin']) {
++    const calls = setup(() => envelope({ ...user, id: 84 }));
++    await assert.rejects(run(action), /用户 ID 不一致/);
++    assert.deepEqual(calls.map(call => call.path), ['/api/v1/auth/me']);
++  }
++});
++
++test('Sub2API login and success envelope are strict and failed response secrets are redacted', async () => {
++  for (const body of [{ code: 1, message: credential, data: user }, { code: '0', data: user }, { success: true, data: user }, { code: 0, data: { ...user, balance: null } }, { code: 0, data: { ...user, balance: false } }]) {
++    const calls = setup(() => Response.json(body));
++    await assert.rejects(run('checkin'), error => !error.message.includes(credential));
++    assert.equal(calls.length, 1);
++  }
++  const calls = setup(() => Response.json({ code: 'UNAUTHORIZED', message: `Invalid access token ${credential}` }, { status: 401 }));
++  await assert.rejects(run(), error => /HTTP 401/.test(error.message) && !error.message.includes(credential));
++  assert.equal(calls.length, 1);
++});
++
++test('missing token or unsupported authentication never reaches an upstream endpoint', async () => {
++  const calls = setup();
++  for (const overrides of [{ credential: '' }, { authType: 'cookie' }, { userId: '' }]) await assert.rejects(run('poll', overrides));
++  assert.equal(calls.length, 0);
++});
++
++test('Sub2API check-in uses one guarded JSON POST and the confirmed resulting balances', async () => {
++  const calls = setup();
++  const result = await run('checkin');
++  assert.deepEqual(calls.map(call => [call.method, call.path]), [['GET', '/api/v1/auth/me'], ['GET', '/api/v1/check-in/status'], ['POST', '/api/v1/check-in']]);
++  assert.deepEqual(calls[2].body, { turnstile_token: '' });
++  assert.equal(calls[2].headers.get('content-type'), 'application/json');
++  assert.ok(calls.every(call => call.redirect === 'manual' && call.origin === 'https://example.com'));
++  assert.equal(result.checkin.status, 'ok');
++  assert.match(result.checkin.message, /免费额度 \+\$80.00/);
++  assert.equal(result.balance, '免费 $764.77 · 付费 $35.35');
++});
++
++test('already checked status avoids POST even when verification would be required', async () => {
++  const calls = setup(call => call.path === '/api/v1/check-in/status' ? envelope({ ...status, checked_in_today: true, turnstile_required: true }) : null);
++  const result = await run('checkin');
++  assert.equal(result.checkin.status, 'already');
++  assert.equal(calls.filter(call => call.method === 'POST').length, 0);
++});
++
++test('disabled, incomplete, and captcha-required statuses block check-in POST', async () => {
++  for (const data of [{ ...status, enabled: false }, { ...status, turnstile_required: true }, { ...status, turnstile_required: undefined }, { ...status, checked_in_today: undefined }, {}]) {
++    const calls = setup(call => call.path === '/api/v1/check-in/status' ? envelope(data) : null);
++    await assert.rejects(run('checkin'));
++    assert.equal(calls.filter(call => call.method === 'POST').length, 0);
++  }
++});
++
++test('unknown success, redirects, HTML, and upstream POST failures are never retried or reported as success', async () => {
++  for (const response of [envelope({ reward_amount: 80 }), envelope({ checked_in_today: false }), new Response(null, { status: 302, headers: { location: 'https://example.com/login' } }), new Response('<html>Verify</html>'), Response.json({ code: 'UNAUTHORIZED', message: `Unauthorized ${credential}` }, { status: 401 })]) {
++    const calls = setup(call => call.method === 'POST' ? response : null);
++    await assert.rejects(run('checkin'), error => !error.message.includes(credential));
++    assert.equal(calls.filter(call => call.method === 'POST').length, 1);
++  }
++});
++
++test('already_checked_in response handles a race with a successful browser check-in', async () => {
++  const calls = setup(call => call.method === 'POST' ? envelope({ ...status, already_checked_in: true }) : null);
++  const result = await run('checkin');
++  assert.equal(result.checkin.status, 'already');
++  assert.equal(calls.filter(call => call.method === 'POST').length, 1);
++});
++
++test('dry-run prevents writes and network exceptions redact Bearer values', async () => {
++  const calls = setup();
++  await assert.rejects(run('checkin', {}, { dryRun: true }), /dry-run/);
++  assert.ok(calls.every(call => call.method === 'GET'));
++  setup(() => { throw new Error(`fetch failed for ${credential}`); });
++  await assert.rejects(run(), error => error.message.includes('fetch failed') && !error.message.includes(credential));
++});
++
++test('protocol match reads public settings without sending credentials and rejects other schemas', async () => {
++  const calls = setup();
++  const ctx = createAdapterContext(account(), { dryRun: true });
++  assert.equal((await adapter.match(ctx)).score, 95);
++  assert.equal(calls[0].headers.get('authorization'), null);
++  assert.equal(calls[0].method, 'GET');
++  setup(() => Response.json({ success: true, data: { system_name: 'New API', version: '1' } }));
++  assert.equal((await adapter.match(ctx)).score, 0);
++});
++
++test('Sub2API capability detection is read-only and distinguishes disabled from unknown', async () => {
++  const calls = setup();
++  const ctx = createAdapterContext(account(), { dryRun: true });
++  const result = await adapter.getCheckinStatus(ctx);
++  assert.equal(result.supported, true);
++  assert.equal(result.checkedToday, false);
++  assert.equal(result.turnstileRequired, false);
++  assert.ok(calls.every(call => call.method === 'GET'));
++  setup(() => envelope({ enabled: false }));
++  assert.equal((await adapter.getCheckinStatus(ctx)).supported, false);
++  setup(() => envelope({}));
++  await assert.rejects(adapter.getCheckinStatus(ctx));
 +});
 --- a/test/ui.test.js
 +++ b/test/ui.test.js

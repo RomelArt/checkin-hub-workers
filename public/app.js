@@ -286,6 +286,7 @@ function isLoginRewardUrl(value) {
 function toggleFields() {
   const form = $('#accountForm');
   const custom = $('#panelType').value === 'generic';
+  if ($('#panelType').value === 'sub2api') form.elements.newapiAuthType.value = 'bearer';
   const loginReward = !custom && isLoginRewardUrl(form.elements.baseUrl.value);
   $('#simpleFields').classList.toggle('hidden', custom);
   $('#advancedFields').classList.toggle('hidden', !custom);
@@ -305,7 +306,7 @@ $('#accountForm').elements.clearLoginPassword.onchange = event => {
 function accountFormValues(values) {
   const result = { ...values };
   if (result.panelType === 'generic') result.credential = result.genericCredential;
-  else result.authType = result.newapiAuthType === 'bearer' ? 'bearer' : 'cookie';
+  else result.authType = result.panelType === 'sub2api' || result.newapiAuthType === 'bearer' ? 'bearer' : 'cookie';
   delete result.genericCredential;
   delete result.newapiAuthType;
   if (result.panelType !== 'generic' && isLoginRewardUrl(result.baseUrl)) {

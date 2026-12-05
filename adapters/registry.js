@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import newApi from './new-api.js';
 import oneApi from './one-api.js';
 import genericJson from './generic-json.js';
+import sub2api from './sub2api.js';
 import { buildDeclarativeAdapter } from './declarative.js';
 
 const registry = new Map();
@@ -47,7 +48,7 @@ export function loadDeclarativeAdapters(dir) {
 
 export function getRegistry() {
   if (!declarativeLoaded) {
-    for (const builtin of [newApi, oneApi, genericJson]) registerAdapter(builtin);
+    for (const builtin of [newApi, oneApi, sub2api, genericJson]) registerAdapter(builtin);
     loadDeclarativeAdapters();
   }
   return {
@@ -65,7 +66,7 @@ export function resolveAdapterForAccount(account) {
   }
   // 旧账号兼容映射：panelType newapi/auto -> new-api，generic -> generic-json。
   // 已有账号数据不要求迁移，运行时自动落到对应适配器。
-  return reg.get(account.panelType === 'generic' ? 'generic-json' : 'new-api');
+  return reg.get(account.panelType === 'generic' ? 'generic-json' : account.panelType === 'sub2api' ? 'sub2api' : 'new-api');
 }
 
 // 并发有限地执行各适配器 match()，按分数选出唯一最高分。

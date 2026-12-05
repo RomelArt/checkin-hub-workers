@@ -1,13 +1,23 @@
 # Checkin Hub · Cloudflare 免费版适配
 
-本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.1.0-cf.1`。
+本目录是对 **fox988r/checkin-hub 原项目源码**的实际修改，版本 `1.2.0-cf.1`。
 
 - 原项目：https://github.com/fox988r/checkin-hub
 - 基线提交：`1c5f9549abadbf4e37caa527f75549d23f57b58e`
 - 上游说明完整保存在 `UPSTREAM_README.md`。
 - 不包含此前独立实现的 APIHub 程序、页面、存储或管理 Token 方案。
 
-## 本次更新：1.1.0-cf.1 / 扩展 1.1.0
+## 本次更新：1.2.0-cf.1 / 扩展 1.2.0
+
+修复「林夕」公益站 `k40.shengqainbang.cn` 扫描超时：该站使用 Sub2API，原先的 New API 接口返回 404。新增独立适配器，扩展直接验证 `/api/v1/auth/me` 的 Bearer 登录身份，再只读查询 `/api/v1/check-in/status`。
+
+- 免费、付费余额分别以美元显示；不使用 New API 的 500000 倍换算。
+- 导入和余额刷新只发送 GET；核对真实用户 ID 后加密保存登录令牌。同站不同账号各自保存。
+- 自动签到沿用每日任务：先验证身份和今日状态；已签到不重复 POST；需要 Turnstile 或状态不明确时停止并提示。只确认真实成功标志，写请求不重试。
+- 扩展不读取或上传 Sub2API 的 Cookie、refresh token。登录令牌过期时，需要重新登录网站并再次导入；本版不保证无需续期的长期无人值守签到。
+- 请将扩展更新到 **1.2.0**，配套云端 `/health` 应为 **1.2.0-cf.1**。源码证据及验证边界见 `verification/sub2api-1.2.0.md`。
+
+## 上次更新：1.1.0-cf.1 / 扩展 1.1.0
 
 `ps.air-outer.com` 通过重新登录发放每日奖励，不使用普通签到接口。本版提供用户名密码登录领奖，两个账号分别保存设置与会话。
 

@@ -105,9 +105,10 @@ app.post('/api/accounts', auth, (req, res) => {
   const db = readStore(); const old = b.id && db.accounts.find(x => x.id === b.id);
   const panelType = b.panelType || old?.panelType || 'auto';
   const oldAuthType = old && (old.panelType === 'generic' ? old.authType || 'bearer' : newApiAuthType(old));
-  const authType = b.authType || oldAuthType || (panelType === 'generic' ? 'bearer' : 'cookie');
+  const authType = b.authType || oldAuthType || (['generic', 'sub2api'].includes(panelType) ? 'bearer' : 'cookie');
   const allowedAuthTypes = panelType === 'generic' ? ['bearer', 'cookie', 'header', 'none'] : ['bearer', 'cookie'];
   if (!allowedAuthTypes.includes(authType)) return res.status(400).json({ error: '所选面板不支持此认证方式' });
+  if (panelType === 'sub2api' && (authType !== 'bearer' || !/^\d{1,20}$/.test(String(b.userId || '')))) return res.status(400).json({ error: 'Sub2API 需要 Bearer 登录令牌和数字用户 ID，请用新版扩展扫描导入' });
   let credential = String(b.credential || '').trim();
   if (authType === 'bearer') credential = credential.replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '').trim();
   if (authType === 'cookie') credential = credential.replace(/^Cookie:\s*/i, '').trim();
@@ -119,7 +120,7 @@ app.post('/api/accounts', auth, (req, res) => {
     if (b.browserCookie !== undefined) browserCookie = encrypt(normalizeBrowserCookie(b.browserCookie));
     if (b.browserUserAgent !== undefined) browserUserAgent = normalizeBrowserUserAgent(b.browserUserAgent);
   } catch (error) { return res.status(400).json({ error: error.message }); }
-  if (authType !== 'bearer' || panelType === 'generic') browserCookie = '';
+  if (authType !== 'bearer' || ['generic', 'sub2api'].includes(panelType)) browserCookie = '';
   if (panelType === 'generic') browserUserAgent = '';
   const loginRewardSite = panelType !== 'generic' && isLoginRewardSite(b.baseUrl);
   const sameLoginIdentity = old && loginRewardSite && sameOrigin(old.baseUrl, b.baseUrl) && String(old.userId || '').trim() === String(b.userId || '').trim();
@@ -136,6 +137,7 @@ app.post('/api/accounts', auth, (req, res) => {
     ...old, id: old?.id || crypto.randomUUID(), name: b.name.trim(), baseUrl: b.baseUrl.trim().replace(/\/$/, ''), inviteUrl: b.inviteUrl?.trim() || '', modelBaseUrl: b.modelBaseUrl?.trim().replace(/\/$/, '') || '', panelType, currency: b.currency || 'auto', userId: b.userId?.trim() || '', modelName: b.modelName !== undefined ? b.modelName.trim() : old?.modelName || '', tags: [...new Set(tags.map(x => String(x).trim()).filter(Boolean))].slice(0, 10), balancePath: b.balancePath?.trim() || '', balanceField: b.balanceField || 'balance', balanceDivisor: b.balanceDivisor || '1', checkinPath: b.checkinPath?.trim() || '', checkinMethod: b.checkinMethod || 'POST', authType, authTypeVerified: true, headerName: b.headerName || '', refreshPath: b.refreshPath?.trim() || '', refreshMode: b.refreshMode === 'browser' ? 'browser' : 'http', enabled: b.enabled !== false,
     credential: credential ? encrypt(credential) : old?.credential || '',
     browserCookie, browserUserAgent, loginUsername, loginPassword, loginRewardEnabled,
+    adapterId: panelType === 'sub2api' ? 'sub2api' : old?.adapterId === 'sub2api' ? (panelType === 'generic' ? 'generic-json' : 'new-api') : old?.adapterId || '',
     refreshCookie: b.refreshCookie ? encrypt(b.refreshCookie.replace(/^Cookie:\s*/i, '')) : old?.refreshCookie || '',
     pricingCookie: b.pricingCookie ? encrypt(b.pricingCookie.replace(/^Cookie:\s*/i, '')) : old?.pricingCookie || '',
     apiKey: b.apiKey ? encrypt(b.apiKey.replace(/^Bearer\s+/i, '')) : old?.apiKey || '', updatedAt: new Date().toISOString()

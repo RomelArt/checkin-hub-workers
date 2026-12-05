@@ -199,3 +199,24 @@ test('login reward classification never spreads to lookalike origins', () => {
     assert.equal(site.checkinSupported, true);
   }
 });
+
+test('Sub2API treats CAPTCHA and disabled check-in as distinct from an available daily action', () => {
+  const probe = { origin: 'https://k40.shengqainbang.cn', title: '林夕', protocol: 'sub2api', self: { status: 200, data: { code: 0, data: { id: 42, balance: 2 } } } };
+  const captcha = detectSite({ ...probe, checkin: { status: 200, data: { code: 0, data: { enabled: true, turnstile_required: true, checked_in_today: false } } } });
+  assert.equal(captcha.importable, true);
+  assert.equal(captcha.checkinNeedsVerification, true);
+  assert.match(describeSite(captcha), /需要网页验证码/);
+  const disabled = detectSite({ ...probe, checkin: { status: 200, data: { code: 0, data: { enabled: false } } } });
+  assert.equal(disabled.checkinSupported, false);
+  assert.match(describeSite(disabled), /不可签到/);
+  const denied = detectSite({ ...probe, checkin: { status: 401, data: { code: 'UNAUTHORIZED', data: { enabled: true } } } });
+  assert.equal(denied.checkinSupported, null);
+});
+
+test('Sub2API never imports cached, malformed, or business-rejected identity and balances', () => {
+  for (const [code, data] of [[401, { id: 42, balance: 5 }], [0, { id: 42, balance: null }], [0, { id: 42, balance: '' }], [0, { id: 'invalid', balance: 5 }], [0, { id: 42, balance: 'NaN' }]]) {
+    const site = detectSite({ origin: 'https://k40.shengqainbang.cn', protocol: 'sub2api', self: { status: 200, data: { code, data } }, userId: '42' });
+    assert.equal(site.importable, false);
+    assert.equal(site.loggedIn, false);
+  }
+});

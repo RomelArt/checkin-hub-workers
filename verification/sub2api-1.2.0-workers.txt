@@ -1,0 +1,125 @@
+
+> checkin-hub-workers@1.2.0-cf.1 test:workers
+> node cf-tests/runtime.mjs && node cf-tests/loginReward-runtime.mjs && node cf-tests/sub2api-runtime.mjs
+
+PASS original frontend is served
+PASS real Workers runtime health reports the packaged service version
+PASS dashboard requires original session authentication
+PASS wrong password rejected
+PASS original Express login works inside SQLite Durable Object
+PASS session cookie has security attributes
+PASS new database starts empty
+PASS upstream account form API saves encrypted credentials to SQLite
+PASS multiple accounts on the same site are preserved
+PASS dashboard masks stored credentials
+PASS original balance adapter completes in workerd (12.50)
+PASS original check-in adapter sends POST and refreshes balance against an HTTP fixture
+PASS original New API adapter queries status and user quota
+PASS original New API check-in runs successfully against a fixture
+PASS SQLite contains encrypted credential ciphertext
+PASS AsyncLocalStorage isolates different Durable Object databases
+PASS original polling tag configuration works
+PASS account data and session survive Durable Object eviction
+PASS same Cron tick enqueues two polls, two check-ins and price finalization exactly once
+PASS durable alarms drain the queue and execute both automatic check-ins
+PASS scheduler markers survive eviction and prevent duplicate daily check-in
+PASS server browser accurately reports unavailable
+PASS unsupported VNC has an explicit platform message
+PASS upstream log endpoint works
+PASS gateway stays closed without its independent API key
+PASS original browser extension import token can be created
+PASS original extension import settings are retained
+PASS original extension import verifies and saves New API credentials (created)
+PASS extension import probes capability without triggering a check-in
+PASS Bearer import replaces Cookie authentication on the existing account
+PASS Bearer import remains read-only
+PASS Bearer mode and encrypted credential are persisted together
+PASS persisted Bearer account sends Authorization and New-Api-User after eviction
+PASS Bearer check-in sends one authenticated POST
+PASS different user on an existing site is offered as a new account
+PASS legacy preflight without a user ID never suggests replacing a site account
+PASS preflight identifies the existing account by site and user ID
+PASS extension imports a second user on the same site into a separate account
+PASS second-user import preserves the first credential and encrypts the second credential independently
+PASS re-importing the second user updates only that user instead of the first site match
+PASS credential rotation changes only the matching account and creates no duplicates
+PASS second-user preflight returns the second account rather than the first site match
+PASS both users retain their own credentials and balances after Durable Object eviction
+PASS each persisted user signs in once using its own user ID and credential
+PASS AnyRouter import verifies Bearer and probes sign_in without a write
+PASS AnyRouter import resolves one known read-only challenge before verification
+PASS supplemental browser Cookie and renewed challenge are encrypted in SQLite
+PASS import saves the renewed probe Cookie and reuses it after eviction
+PASS AnyRouter browser Cookie and User-Agent survive eviction for one sign_in POST
+PASS expired AnyRouter clearance is renewed by two self GETs before one POST
+PASS account action masks supplemental and primary credentials
+PASS dashboard masks supplemental browser Cookie
+PASS same-origin public metadata carries browser session but no Bearer token
+PASS AnyRouter never posts to the standard checkin route
+PASS runAccount persists renewed clearance across Durable Object eviction
+PASS mismatched AnyRouter identity blocks every sign-in POST
+PASS AnyRouter POST verification page is reported without retrying POST
+PASS extension 1.0.4 Bearer-only payload imports through one server challenge handshake
+PASS legacy extension import persists newly acquired WAF Cookie encrypted
+PASS revoked import token can no longer access import APIs
+PASS account deletion persists alongside extension-imported account
+PASS original statistics endpoint responds
+Workers runtime checks passed: 62
+PASS login-reward fixture authenticates the real Workers API
+PASS password reward configuration preserves two distinct users on the same site
+PASS each login password is independently encrypted in SQLite
+PASS dashboard projects readiness without exposing encrypted or plaintext passwords
+PASS enabling login rewards joins both accounts to automatic processing
+PASS blank password edits preserve the saved password for the same identity
+PASS invalid password reward configuration is rejected without disclosing credentials
+PASS invalid password reward configuration is rejected without disclosing credentials
+PASS invalid password reward configuration is rejected without disclosing credentials
+PASS each evicted account logs in once and validates its own newly issued session
+PASS login-reward action response masks both password and refreshed session
+PASS each evicted account logs in once and validates its own newly issued session
+PASS login-reward action response masks both password and refreshed session
+PASS fresh verified sessions replace only their respective encrypted account cookies
+PASS fresh login never reuses old Cookie or Bearer authentication
+PASS ordinary polling uses persisted fresh cookies after eviction and never performs login
+PASS legacy checkinSupported=true without a password cannot trigger any upstream request
+PASS daily scheduler adds exactly the two configured rewards and excludes the legacy account
+PASS alarms skip an already queued unconfigured reward and log in each configured account once
+PASS persisted day markers prevent repeat reward logins after eviction
+PASS false or absent checked_in never preserves stale success or retries the login
+PASS identity-verified session persists even when reward issuance is unconfirmed
+PASS false or absent checked_in never preserves stale success or retries the login
+PASS identity-verified session persists even when reward issuance is unconfirmed
+PASS changing the login username clears the password associated with the previous identity
+PASS explicit password clearing also disables future login rewards
+PASS AgentRouter never sends logout or generic check-in requests
+PASS login reward logs never disclose configured passwords
+Login reward Workers checks passed: 28
+PASS Sub2API fixture authenticates the compiled Workers API
+PASS browser import selects the registered Sub2API adapter
+PASS Sub2API import verifies identity and capability using GET only
+PASS browser import response never returns its access token
+PASS browser import selects the registered Sub2API adapter
+PASS Sub2API import verifies identity and capability using GET only
+PASS browser import response never returns its access token
+PASS same-site Sub2API users remain separate accounts
+PASS each Sub2API access token is encrypted in SQLite
+PASS Sub2API identity and protocol survive import normalization
+PASS both balance pools persist in dollar units without New API quota conversion
+PASS mismatched imported user ID is rejected without exposing the token
+PASS failed identity verification saves no account and sends no write
+PASS polling after eviction restores each user token and its own balance
+PASS poll response shows separate balance pools and masks credentials
+PASS polling after eviction restores each user token and its own balance
+PASS poll response shows separate balance pools and masks credentials
+PASS an already checked-in account never submits a redundant POST
+PASS one eligible account signs in once through the Sub2API POST endpoint
+PASS the normal sign-in body contains only the empty optional Turnstile token
+PASS the adapter checks status before writing and returns the rewarded balance
+PASS successful Sub2API reward state persists across Durable Object eviction
+PASS required captcha stops automatic sign-in before any POST
+PASS a POST without confirmed checked_in_today never reports success or retries
+PASS identity mismatch during a later run stops sign-in before any write
+PASS expired Bearer credentials surface as an error without attempting credential refresh
+PASS Sub2API never sends New API headers, cookies or legacy routes
+PASS dashboard and logs remain free of all Sub2API access tokens
+Sub2API Workers checks passed: 28

@@ -125,17 +125,18 @@ function sanitizedTags(value) {
 
 export function buildImportPayload(body = {}) {
   const baseUrl = String(body.baseUrl || '').trim().replace(/\/+$/, '');
-  const requestedAdapter = String(body.adapterId || '').trim();
+  const requestedAdapter = body.panelType === 'sub2api' ? 'sub2api' : String(body.adapterId || '').trim();
   const knownAdapter = requestedAdapter && getRegistry().get(requestedAdapter) ? requestedAdapter : '';
+  const sub2api = knownAdapter === 'sub2api';
   const authType = body.authType === 'bearer' ? 'bearer' : 'cookie';
   const credential = String(body.credential || '').trim();
   return {
     baseUrl,
-    panelType: body.panelType === 'generic' ? 'generic' : 'newapi',
+    panelType: sub2api ? 'sub2api' : body.panelType === 'generic' ? 'generic' : 'newapi',
     adapterId: knownAdapter,
     userId: normalizeUserId(body.userId),
     authType,
-    browserCookie: authType === 'bearer' ? normalizeBrowserCookie(body.browserCookie) : '',
+    browserCookie: !sub2api && authType === 'bearer' ? normalizeBrowserCookie(body.browserCookie) : '',
     browserUserAgent: normalizeBrowserUserAgent(body.browserUserAgent),
     credential: (authType === 'bearer'
       ? credential.replace(/^Authorization:\s*/i, '').replace(/^Bearer\s+/i, '')
@@ -208,10 +209,10 @@ export function installImportRoutes(app, adminAuth) {
       return res.status(400).json({ error: `站点地址无效：${error.message}` });
     }
     if (!payload.credential) return res.status(400).json({ error: '缺少登录凭据' });
-    if (payload.panelType === 'newapi' && !payload.userId) return res.status(400).json({ error: '缺少用户 ID：请在扩展中补填数字用户 ID' });
+    if (['newapi', 'sub2api'].includes(payload.panelType) && !payload.userId) return res.status(400).json({ error: '缺少用户 ID：请在扩展中补填数字用户 ID' });
 
     const probe = {
-      baseUrl: payload.baseUrl, panelType: payload.panelType, userId: payload.userId,
+      baseUrl: payload.baseUrl, panelType: payload.panelType, adapterId: payload.adapterId, userId: payload.userId,
       authType: payload.authType, authTypeVerified: true, headerName: '', refreshMode: 'http', currency: 'auto',
       credential: encrypt(payload.credential),
       browserCookie: encrypt(payload.browserCookie), browserUserAgent: payload.browserUserAgent
@@ -225,7 +226,10 @@ export function installImportRoutes(app, adminAuth) {
           throw new Error('所选适配器不支持该登录认证方式');
         }
         const result = await adapter.run(createAdapterContext(probe, { dryRun: true }), probe, 'poll');
-        verification = { balance: result.balance, rawBalance: result.rawBalance, checkinSupported: await probeCheckinEndpoint(probe) };
+        const capability = payload.adapterId === 'sub2api'
+          ? await adapter.getCheckinStatus(createAdapterContext(probe, { dryRun: true })).catch(() => ({ supported: null }))
+          : { supported: await probeCheckinEndpoint(probe) };
+        verification = { balance: result.balance, rawBalance: result.rawBalance, quotaPerUnit: result.quotaPerUnit, checkinSupported: capability.supported };
       } else {
         verification = await verifyImportedAccount(probe);
       }
@@ -247,6 +251,7 @@ export function installImportRoutes(app, adminAuth) {
             const shared = {
               name: payload.name || old?.name || payload.baseUrl.replace(/^https?:\/\//, ''),
               userId: payload.userId || old?.userId || '',
+              panelType: payload.panelType,
               credential: probe.credential,
               browserCookie: probe.browserCookie,
               browserUserAgent: payload.browserUserAgent,
@@ -259,11 +264,12 @@ export function installImportRoutes(app, adminAuth) {
               checkinSupported: verification.checkinSupported,
               balance: verification.balance,
               balanceRaw: verification.rawBalance,
+              ...(verification.quotaPerUnit ? { quotaPerUnit: verification.quotaPerUnit } : {}),
               lastStatus: 'ok', lastError: '', lastErrorKind: '', lastCheckedAt: now
             };
             let account;
             if (old) {
-              account = { ...old, ...shared, quotaPerUnit: old.quotaPerUnit, updatedAt: now };
+              account = { ...old, ...shared, updatedAt: now };
               db.accounts[db.accounts.indexOf(old)] = account;
             } else {
               account = {

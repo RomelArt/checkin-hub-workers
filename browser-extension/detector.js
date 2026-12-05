@@ -84,6 +84,39 @@ export function readCheckinSupport(checkinProbe, statusData) {
   return null;
 }
 
+function detectSub2api(probe, result) {
+  result.panelType = 'sub2api';
+  result.adapterId = 'sub2api';
+  result.adapter = 'Sub2API Adapter';
+  const self = probe.self;
+  const user = self?.data?.data;
+  const isAmount = value => (typeof value === 'number' || typeof value === 'string' && value.trim() !== '') && Number.isFinite(Number(value));
+  const message = typeof self?.data?.message === 'string' ? self.data.message.slice(0, 240) : '';
+  if (self?.responseType === 'html' || self?.verificationRequired) {
+    result.status = 'verification-required';
+    result.error = `Sub2API 账号接口返回网页（HTTP ${self.status}），请先在目标网页完成访问验证后重新扫描`;
+    return result;
+  }
+  if (self?.status !== 200 || self?.data?.code !== 0 || !NUMERIC_ID.test(String(user?.id ?? '')) || !isAmount(user?.balance)) {
+    result.status = [401, 403].includes(self?.status) || [401, 403, 'UNAUTHORIZED', 'FORBIDDEN'].includes(self?.data?.code) ? 'unauthenticated' : 'error';
+    result.error = `读取 Sub2API 账号失败（/api/v1/auth/me）：${self?.error || message || `HTTP ${self?.status ?? 0}，未返回有效用户 ID 和余额`}`;
+    return result;
+  }
+  result.status = 'ok';
+  result.loggedIn = true;
+  result.importable = true;
+  result.userId = String(user.id);
+  const checkin = probe.checkin?.status === 200 && probe.checkin?.data?.code === 0 ? probe.checkin.data.data : null;
+  const freeBalance = isAmount(user.free_balance) ? user.free_balance : checkin?.free_balance;
+  result.balance = isAmount(freeBalance)
+    ? `免费 $${Number(freeBalance).toFixed(2)} · 付费 $${Number(user.balance).toFixed(2)}`
+    : `$${Number(user.balance).toFixed(2)}`;
+  result.checkinSupported = typeof checkin?.enabled === 'boolean' ? checkin.enabled : null;
+  result.checkedToday = typeof checkin?.checked_in_today === 'boolean' ? checkin.checked_in_today : null;
+  result.checkinNeedsVerification = checkin?.turnstile_required === true;
+  return result;
+}
+
 export function detectSite(probe) {
   const loginReward = probe.origin === 'https://ps.air-outer.com';
   const result = {
@@ -92,6 +125,7 @@ export function detectSite(probe) {
     balance: null, checkinMode: loginReward ? 'login' : 'endpoint', checkinSupported: loginReward ? false : null, status: 'unsupported', error: '', importable: false,
     discovery: probe.discovery || null
   };
+  if (probe.protocol === 'sub2api') return detectSub2api(probe, result);
   const statusIsPanel = isPanelStatus(probe.status);
   const selfData = probe.self?.data?.data;
   const selfIsUser = probe.self?.status === 200 && probe.self?.data?.success !== false && probe.self?.data?.ok !== false
@@ -150,7 +184,7 @@ export function detectSite(probe) {
 
 export function describeSite(site) {
   const panelLabel = site.adapter || (site.panelType === 'newapi' ? 'New API Adapter' : '未知站点');
-  const checkin = site.checkinMode === 'login' ? '每日登录奖励 · 需在积分台配置账号密码' : site.checkinSupported === true ? '可签到' : site.checkinSupported === null ? '签到接口未确认' : '不可签到';
+  const checkin = site.checkinMode === 'login' ? '每日登录奖励 · 需在积分台配置账号密码' : site.checkinSupported === true ? `${site.checkedToday === true ? '今日已签到' : '可签到'}${site.checkinNeedsVerification ? ' · 需要网页验证码' : ''}` : site.checkinSupported === null ? '签到接口未确认' : '不可签到';
   const balance = site.balance ? ` · 余额 ${site.balance}` : '';
   if (site.status === 'ok') return `${panelLabel} · 已登录 · ${checkin}${balance}`;
   if (site.status === 'missing-user-id') return `${panelLabel} · 未自动找到用户 ID 或需要核对，请补填后验证`;
@@ -171,7 +205,7 @@ export function describeSite(site) {
 export function summarizeScan(targets) {
   return {
     total: targets.length,
-    supported: targets.filter(site => site.panelType === 'newapi').length,
+    supported: targets.filter(site => ['newapi', 'sub2api'].includes(site.panelType)).length,
     importable: targets.filter(site => site.importable).length
   };
 }

@@ -181,11 +181,53 @@ function probeInPage(hubOrigin, limits = {}) {
     return out;
   };
   return (async () => {
-    const status = await getJSON('/api/status');
     const entries = storageEntries();
     const candidates = candidatesFromStorage(entries);
     if (NUMERIC.test(String(limits.userId || ''))) candidates.unshift(String(limits.userId));
     const tokens = tokensFromStorage(entries);
+    // Sub2API uses a different API namespace and Bearer login protocol. Route
+    // known pages before any New API requests can consume the scan deadline.
+    const storageKeys = new Set([...(entries.localStorage || []), ...(entries.sessionStorage || [])].map(([key]) => key));
+    const sub2api = location.origin === 'https://k40.shengqainbang.cn'
+      || (storageKeys.has('sub2api_locale') && storageKeys.has('auth_user'))
+      || /\bSub2API\b/i.test(String(document.title || ''));
+    const secrets = [manualAuthorization, ...tokens].filter(Boolean);
+    const sanitize = value => {
+      if (typeof value === 'string') return secrets.reduce((text, token) => text.split(token).join('[已隐藏]'), value);
+      if (Array.isArray(value)) return value.map(sanitize);
+      if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitize(item)]));
+      return value;
+    };
+    if (sub2api) {
+      const loginTokens = tokensFromStorage({
+        localStorage: entries.localStorage.filter(([key]) => key === 'auth_token'),
+        sessionStorage: entries.sessionStorage.filter(([key]) => key === 'auth_token')
+      });
+      secrets.push(...loginTokens);
+      authDiagnostics.storedTokens = loginTokens.length;
+      const isAmount = value => (typeof value === 'number' || typeof value === 'string' && value.trim() !== '') && Number.isFinite(Number(value));
+      const hasUser = result => result.status === 200 && result.data?.code === 0
+        && NUMERIC.test(String(result.data?.data?.id ?? '')) && isAmount(result.data.data.balance);
+      let self = { status: 401, data: null, error: '未找到 Sub2API 登录令牌，请在目标网页重新登录后扫描，或在扩展中填写 Authorization 验证' };
+      let authCredential = '';
+      for (const token of manualAuthorization ? [manualAuthorization] : loginTokens) {
+        if (Date.now() >= deadline) break;
+        authDiagnostics.bearerAttempts++;
+        self = await getJSON('/api/v1/auth/me', { authorization: `Bearer ${token}`, 'X-User-UI-Request': '1' });
+        if (hasUser(self)) { authCredential = token; break; }
+        if (self.responseType === 'html') break;
+      }
+      const verifiedId = hasUser(self) ? String(self.data.data.id) : '';
+      const checkin = verifiedId ? await getJSON('/api/v1/check-in/status', { authorization: `Bearer ${authCredential}` }) : null;
+      return {
+        origin: location.origin, title: String(document.title || '').slice(0, 80), protocol: 'sub2api',
+        browserUserAgent: typeof navigator === 'undefined' ? '' : String(navigator.userAgent || '').slice(0, 1024),
+        status: null, self: sanitize(self), checkin: sanitize(checkin), authType: 'bearer', authCredential, authDiagnostics,
+        userId: verifiedId || candidates[0] || '', candidates: verifiedId ? [verifiedId] : candidates,
+        discovery: null, timedOut, errors: sanitize(probeErrors.slice(0, 8))
+      };
+    }
+    const status = await getJSON('/api/status');
     authDiagnostics.storedTokens = tokens.length;
     let self;
     let authType = 'cookie';
@@ -224,13 +266,6 @@ function probeInPage(hubOrigin, limits = {}) {
       discovery = await discoverInPage(getJSON);
     }
     // 失败响应可能回显请求值；返回前隐藏所有已尝试令牌。
-    const secrets = [manualAuthorization, ...tokens].filter(Boolean);
-    const sanitize = value => {
-      if (typeof value === 'string') return secrets.reduce((text, token) => text.split(token).join('[已隐藏]'), value);
-      if (Array.isArray(value)) return value.map(sanitize);
-      if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitize(item)]));
-      return value;
-    };
     return {
       origin: location.origin,
       title: String(document.title || '').slice(0, 80),
@@ -316,8 +351,8 @@ function renderResults() {
       </div>
       <p class="desc">${escapeHtml(describeSite(site))}</p>
       ${site.loggedIn && site.userId ? `<p class="hint">账号 ID：${escapeHtml(site.userId)} · 同站不同账号分别保存</p>` : ''}
-      ${site.authDiagnostics ? `<p class="hint">认证探测：仅 Cookie ${Number(site.authDiagnostics.cookieAttempts) || 0} 次 · 找到登录令牌 ${Number(site.authDiagnostics.storedTokens) || 0} 个 · Bearer ${Number(site.authDiagnostics.bearerAttempts) || 0} 次（同时携带浏览器 Cookie）</p>` : ''}
-      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">以目标网页 self 请求的 New-Api-User 为准。自动识别失败时，可在下面填写同一请求的 Authorization，再点验证。</p><label>网页登录 Authorization（可选）<input class="authorization-input" data-origin="${site.origin}" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer …；只填在此处，无需发到聊天"></label><button class="verify-auth" data-origin="${site.origin}" ${authBusy || scanBusy ? 'disabled' : ''}>验证网页登录</button><p class="hint">仅向当前站点验证，验证成功后再由你点击「加入积分台」。不会保存到扩展设置。</p>` : ''}
+      ${site.authDiagnostics ? `<p class="hint">认证探测：仅 Cookie ${Number(site.authDiagnostics.cookieAttempts) || 0} 次 · 找到登录令牌 ${Number(site.authDiagnostics.storedTokens) || 0} 个 · Bearer ${Number(site.authDiagnostics.bearerAttempts) || 0} 次${site.panelType === 'sub2api' ? '' : '（同时携带浏览器 Cookie）'}</p>` : ''}
+      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">${site.panelType === 'sub2api' ? 'Sub2API 会通过账号接口核对用户 ID。请先重新登录目标网页；也可在下面填写账号请求的 Authorization 再验证。' : '以目标网页 self 请求的 New-Api-User 为准。自动识别失败时，可在下面填写同一请求的 Authorization，再点验证。'}</p><label>网页登录 Authorization（可选）<input class="authorization-input" data-origin="${site.origin}" type="password" autocomplete="off" spellcheck="false" placeholder="Bearer …；只填在此处，无需发到聊天"></label><button class="verify-auth" data-origin="${site.origin}" ${authBusy || scanBusy ? 'disabled' : ''}>验证网页登录</button><p class="hint">仅向当前站点验证，验证成功后再由你点击「加入积分台」。不会保存到扩展设置。</p>` : ''}
       ${site.error ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
     </div>`).join('') || '<p class="hint">还没有扫描结果。</p>';
   document.querySelectorAll('.uid-input').forEach(input => {
@@ -438,18 +473,19 @@ async function importSelected() {
       }
       const authType = site.authType === 'bearer' ? 'bearer' : 'cookie';
       // Bearer 探测也使用 credentials:include；保留同一请求携带的会话/防护 Cookie。
-      const cookies = await withTimeout(callApi(chrome.cookies.getAll.bind(chrome.cookies), { url: `${origin}/api/user/self` }), 5000, '读取登录 Cookie 超时，请重新扫描');
+      // Sub2API 的登录协议只使用 Bearer，不收集额外浏览器 Cookie。
+      const cookies = site.panelType === 'sub2api' ? [] : await withTimeout(callApi(chrome.cookies.getAll.bind(chrome.cookies), { url: `${origin}/api/user/self` }), 5000, '读取登录 Cookie 超时，请重新扫描');
       const cookieHeader = (cookies || []).slice().sort((a, b) => (b.path || '/').length - (a.path || '/').length).map(cookie => `${cookie.name}=${cookie.value}`).join('; ');
       const credential = authType === 'cookie' ? cookieHeader : site.authCredential || '';
       if (!credential) throw new Error('未读取到可用的登录凭据，请刷新目标网页并重新扫描');
       const response = await hubFetch('/api/import/account', {
         method: 'POST',
-        body: JSON.stringify({ name: site.name, baseUrl: origin, panelType: site.panelType, userId: site.userId, authType, credential, browserCookie: authType === 'bearer' ? cookieHeader : '', browserUserAgent: site.browserUserAgent || '', detectedBalance: site.balance, checkinSupported: site.checkinSupported })
+        body: JSON.stringify({ name: site.name, baseUrl: origin, panelType: site.panelType, adapterId: site.adapterId || '', userId: site.userId, authType, credential, browserCookie: authType === 'bearer' ? cookieHeader : '', browserUserAgent: site.browserUserAgent || '', detectedBalance: site.balance, checkinSupported: site.checkinSupported })
       });
       if (response.status !== 200) throw new Error(response.data.error || `导入失败 HTTP ${response.status}`);
       const label = response.data.result === 'created' ? '已加入' : '已更新登录态';
       const balance = response.data.verification?.balance ? `，余额 ${response.data.verification.balance}` : '';
-      const nextStep = site.checkinMode === 'login' ? '；请在积分台编辑该账号，配置用户名和密码以启用每日登录奖励。' : '';
+      const nextStep = site.checkinMode === 'login' ? '；请在积分台编辑该账号，配置用户名和密码以启用每日登录奖励。' : site.panelType === 'sub2api' ? '；登录令牌过期后，请重新登录网站并再次导入。' : '';
       $('#importStatus').textContent = `${site.name}（账号 ID ${site.userId}）${label}${balance}${nextStep}`;
       site.imported = true;
       scanResults.delete(origin);

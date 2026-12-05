@@ -1,0 +1,11 @@
+
+> checkin-hub-workers@1.2.0-cf.1 test:storage
+> node cf-tests/storage.mjs
+
+PASS SQLite store preserves upstream blank schema
+PASS upstream AES-GCM credential format round-trips
+PASS multi-megabyte Chinese/emoji data survives chunked SQLite storage
+PASS large original JSON store is split into bounded rows
+PASS failed multi-row writes roll back without losing the existing store
+PASS small writes remove obsolete chunks and retain mutateStore behavior
+Storage checks passed: 6

@@ -517,7 +517,7 @@ async function runAccountUnlocked(id, action = 'poll') {
         billing: 'call', price: account.modelPrice.price, priceUnit: account.modelPrice.priceUnit
       });
     }
-    account.detectedType = account.panelType === 'generic' ? 'generic' : 'newapi';
+    account.detectedType = account.panelType === 'generic' ? 'generic' : adapter.id === 'sub2api' ? 'sub2api' : 'newapi';
     account.adapterId = adapter.id;
     account.lastStatus = 'ok';
     account.lastError = '';

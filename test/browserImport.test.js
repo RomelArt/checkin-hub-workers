@@ -517,3 +517,44 @@ test('malformed IDs and non-root URLs are rejected without silently selecting an
     assert.equal(remoteRequests.length, 0);
   }
 });
+
+test('Sub2API imports verify identity, preserve dollar units, and never probe New API routes', async () => {
+  const oldImportSetting = readStore().settings?.autoCheckinOnImport;
+  mutateStore(db => { db.settings.autoCheckinOnImport = true; });
+  upstream.set('/api/v1/auth/me', { status: 200, body: { code: 0, data: { id: 712, username: 'fixture', balance: 35.35, free_balance: 684.77 } } });
+  upstream.set('/api/v1/check-in/status', { status: 200, body: { code: 0, data: { enabled: true, checked_in_today: true, turnstile_required: false, balance: 35.35, free_balance: 684.77 } } });
+  const payload = { name: 'Sub2API fixture', baseUrl: 'https://example.com', panelType: 'sub2api', adapterId: 'sub2api', userId: '712', authType: 'bearer', credential: 'fixture-sub2api-import-token', browserCookie: 'unneeded=fixture' };
+  remoteRequests.length = 0;
+  try {
+    const imported = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify(payload) });
+    assert.equal(imported.status, 200, JSON.stringify(imported.body));
+    assert.equal(imported.body.account.adapterId, 'sub2api');
+    assert.equal(imported.body.autoTagged, true);
+    const saved = readStore().accounts.find(a => a.id === imported.body.account.id);
+    assert.equal(saved.panelType, 'sub2api');
+    assert.equal(saved.quotaPerUnit, 1);
+    assert.match(saved.balance, /684\.77/);
+    assert.match(saved.balance, /35\.35/);
+    assert.ok(Math.abs(saved.balanceRaw - 720.12) < 0.000001);
+    assert.notEqual(saved.credential, payload.credential);
+    assert.equal(decrypt(saved.browserCookie), '');
+    assert.ok(remoteRequests.every(r => r.method === 'GET' && ['/api/v1/auth/me', '/api/v1/check-in/status'].includes(r.path)));
+    assert.ok(remoteRequests.every(r => r.headers.get('authorization') === `Bearer ${payload.credential}` && !r.headers.has('cookie') && !r.headers.has('new-api-user')));
+    const before = readStore().accounts;
+    const wrongIdentity = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...payload, userId: '713' }) });
+    assert.equal(wrongIdentity.status, 400);
+    assert.deepEqual(readStore().accounts, before);
+    const updated = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...payload, name: 'updated' }) });
+    assert.equal(updated.body.result, 'updated');
+    assert.equal(updated.body.account.id, saved.id);
+    assert.equal(readStore().accounts.find(a => a.id === saved.id).quotaPerUnit, 1);
+    for (const change of [{ authType: 'cookie' }, { userId: '' }]) {
+      const invalid = await callApi('/api/import/account', { method: 'POST', headers: authHeaders, body: JSON.stringify({ ...payload, ...change }) });
+      assert.equal(invalid.status, 400);
+    }
+  } finally {
+    upstream.delete('/api/v1/auth/me');
+    upstream.delete('/api/v1/check-in/status');
+    mutateStore(db => { db.settings.autoCheckinOnImport = oldImportSetting; });
+  }
+});

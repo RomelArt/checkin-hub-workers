@@ -766,3 +766,151 @@ test('failed manual verification restores controls and allows a corrected Author
   assert.equal(popup.getResults()[0].authCredential, 'fixture-corrected-manual-token');
   assert.equal(hubRequests, 0);
 });
+
+test('Linxi Sub2API probes the verified Bearer API directly without exhausting New API routes', async () => {
+  const token = 'fixture-sub2api-access-token';
+  const calls = [];
+  const probe = makeProbe(async (path, options) => {
+    calls.push({ path, method: options.method, headers: options.headers });
+    assert.equal(options.headers.authorization, `Bearer ${token}`);
+    assert.equal(options.headers['new-api-user'], undefined);
+    if (path === '/api/v1/auth/me') return response({ code: 0, data: { id: 84, username: 'linxi', balance: 35.35 } });
+    if (path === '/api/v1/check-in/status') return response({ code: 0, data: { enabled: true, checked_in_today: true, free_balance: 684.77, balance: 35.35, turnstile_required: false } });
+    throw new Error(`Unexpected route ${path}`);
+  }, { localStorage: fixtureStorage([['auth_token', token], ['auth_user', JSON.stringify({ id: 42, balance: 100 })], ['refresh_token', 'fixture-private-refresh-token']]) }, 'https://k40.shengqainbang.cn');
+  const result = await probe('https://hub.example');
+  assert.deepEqual(calls.map(({ path, method }) => ({ path, method })), [
+    { path: '/api/v1/auth/me', method: 'GET' }, { path: '/api/v1/check-in/status', method: 'GET' }
+  ]);
+  assert.equal(calls[0].headers['X-User-UI-Request'], '1');
+  assert.equal(result.authCredential, token);
+  assert.equal(result.authDiagnostics.bearerAttempts, 1);
+  assert.equal(result.authDiagnostics.cookieAttempts, 0);
+  assert.equal(result.userId, '84');
+  const site = detectSite(result);
+  assert.equal(site.panelType, 'sub2api');
+  assert.equal(site.adapterId, 'sub2api');
+  assert.equal(site.importable, true);
+  assert.equal(site.balance, '免费 $684.77 · 付费 $35.35');
+  assert.match(describeSite(site), /Sub2API.*今日已签到/);
+  assert.ok(!JSON.stringify(result).includes('fixture-private-refresh-token'));
+});
+
+test('Sub2API storage markers route an unknown host without trusting cached account data', async () => {
+  const token = 'fixture-sub2api-rejected';
+  const calls = [];
+  const probe = makeProbe(async path => { calls.push(path); return response({ code: 'UNAUTHORIZED', message: `Invalid ${token}` }, 401); }, {
+    localStorage: fixtureStorage([['sub2api_locale', 'zh'], ['auth_user', JSON.stringify({ id: 42, balance: 100 })], ['auth_token', token]])
+  });
+  const result = await probe('https://hub.example');
+  assert.deepEqual(calls, ['/api/v1/auth/me']);
+  assert.equal(detectSite(result).loggedIn, false);
+  assert.equal(detectSite(result).status, 'unauthenticated');
+  assert.equal(result.authCredential, '');
+  assert.ok(!JSON.stringify(result).includes(token));
+});
+
+test('Sub2API rejects failed business responses and refresh tokens without exporting either', async () => {
+  let calls = 0;
+  const token = 'fixture-sub2api-business-failure';
+  const probe = makeProbe(async () => { calls++; return response({ code: 401, message: `Rejected ${token}`, data: { id: 42, balance: 100 } }); }, {
+    localStorage: fixtureStorage([['auth_token', token], ['refresh_token', 'fixture-sub2api-refresh-only']])
+  }, 'https://k40.shengqainbang.cn');
+  const result = await probe('https://hub.example');
+  assert.equal(calls, 1);
+  assert.equal(result.authCredential, '');
+  assert.equal(detectSite(result).importable, false);
+  assert.ok(!JSON.stringify(result).includes(token));
+  const missingToken = makeProbe(async () => { throw new Error('Refresh token must never authenticate'); }, {
+    localStorage: fixtureStorage([['refresh_token', 'fixture-sub2api-refresh-only'], ['auth_user', JSON.stringify({ id: 42, balance: 100 })]])
+  }, 'https://k40.shengqainbang.cn');
+  const missingResult = await missingToken('https://hub.example');
+  assert.equal(missingResult.authDiagnostics.bearerAttempts, 0);
+  assert.equal(detectSite(missingResult).status, 'unauthenticated');
+});
+
+test('Sub2API identity read timeouts name the correct endpoint and preserve no credentials', { timeout: 1000 }, async () => {
+  const probe = makeProbe(() => new Promise(() => {}), {
+    localStorage: fixtureStorage([['auth_token', 'fixture-sub2api-timeout']])
+  }, 'https://k40.shengqainbang.cn');
+  const result = await probe('https://hub.example', { requestTimeoutMs: 5, totalTimeoutMs: 25 });
+  assert.equal(result.timedOut, true);
+  assert.equal(result.authCredential, '');
+  assert.match(detectSite(result).error, /Sub2API.*\/api\/v1\/auth\/me.*超时/);
+});
+
+test('Sub2API optional check-in timeout preserves verified user and exact monetary balance', { timeout: 1000 }, async () => {
+  const probe = makeProbe(async path => path === '/api/v1/auth/me'
+    ? response({ code: 0, data: { id: 42, balance: '0', free_balance: '123.45' } }) : new Promise(() => {}), {
+    localStorage: fixtureStorage([['auth_token', 'fixture-sub2api-slow-checkin']])
+  }, 'https://k40.shengqainbang.cn');
+  const result = await probe('https://hub.example', { requestTimeoutMs: 5, totalTimeoutMs: 25 });
+  const site = detectSite(result);
+  assert.equal(site.importable, true);
+  assert.equal(site.balance, '免费 $123.45 · 付费 $0.00');
+  assert.equal(site.checkinSupported, null);
+});
+
+test('Sub2API manual Authorization validates only the supplied token and origin guard precedes all requests', async () => {
+  const headers = [];
+  const probe = makeProbe(async (path, options) => {
+    headers.push(options.headers.authorization);
+    return response({ code: 0, data: path.endsWith('/me') ? { id: 42, balance: 5 } : { enabled: true } });
+  }, { localStorage: fixtureStorage([['auth_token', 'fixture-sub2api-stale']]) }, 'https://k40.shengqainbang.cn');
+  const mismatch = await probe('https://hub.example', { expectedOrigin: 'https://other.example', authorization: 'fixture-manual-secret' });
+  assert.equal(mismatch.originMismatch, true);
+  assert.equal(headers.length, 0);
+  const result = await probe('https://hub.example', { expectedOrigin: 'https://k40.shengqainbang.cn', authorization: 'Bearer fixture-manual-secret' });
+  assert.equal(result.authCredential, 'fixture-manual-secret');
+  assert.deepEqual(headers, ['Bearer fixture-manual-secret', 'Bearer fixture-manual-secret']);
+});
+
+test('Sub2API import carries the verified adapter and identity without collecting browser cookies', async () => {
+  const token = 'fixture-sub2api-import-token';
+  const subFixture = { ...fixture, protocol: 'sub2api', authType: 'bearer', authCredential: token,
+    self: { status: 200, data: { code: 0, data: { id: 42, balance: 35.35 } } },
+    checkin: { status: 200, data: { code: 0, data: { enabled: true } } } };
+  let payload;
+  const popup = await makePopup({
+    inject(request, callback) {
+      if (request.args[1].authorization) assert.equal(request.args[1].authorization, token);
+      callback([{ result: subFixture }]);
+    },
+    fetch: async (url, options) => {
+      if (url.includes('/check?')) return { status: 200, json: async () => ({ exists: false }) };
+      payload = JSON.parse(options.body);
+      return { status: 200, json: async () => ({ result: 'created' }) };
+    }
+  });
+  await popup.runScan('current');
+  assert.ok(!popup.node('#results').innerHTML.includes(token));
+  await popup.importSelected();
+  assert.equal(payload.adapterId, 'sub2api');
+  assert.equal(payload.panelType, 'sub2api');
+  assert.equal(payload.userId, '42');
+  assert.equal(payload.credential, token);
+  assert.equal(popup.calls.cookies, 0);
+  assert.equal(payload.browserCookie, '');
+  assert.match(popup.node('#importStatus').textContent, /登录令牌过期后，请重新登录网站并再次导入。/);
+});
+
+test('Sub2API failure redacts its login token even after unrelated storage tokens fill the generic limit', async () => {
+  const token = 'fixture-fourth-sub2api-token';
+  const probe = makeProbe(async () => response({ code: 'UNAUTHORIZED', message: `Rejected ${token}` }, 401), {
+    localStorage: fixtureStorage([['token', 'fixture-unrelated-token'], ['access_token', 'fixture-unrelated-access'], ['authorization', 'fixture-unrelated-auth'], ['auth_token', token]])
+  }, 'https://k40.shengqainbang.cn');
+  const result = await probe('https://hub.example');
+  assert.equal(result.authCredential, '');
+  assert.ok(!JSON.stringify(result).includes(token));
+});
+
+test('a generic auth_token alone does not reroute another panel to Sub2API', async () => {
+  const paths = [];
+  const probe = makeProbe(async path => {
+    paths.push(path);
+    return response(path === '/api/status' ? fixture.status.data : path === '/api/user/self' ? fixture.self.data : { success: true });
+  }, { localStorage: fixtureStorage([['auth_token', 'fixture-other-panel-token']]) });
+  const result = await probe('https://hub.example');
+  assert.equal(detectSite(result).panelType, 'newapi');
+  assert.ok(paths.every(path => !path.startsWith('/api/v1/')));
+});
