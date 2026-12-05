@@ -495,26 +495,98 @@
  
  把浏览器里**已经登录**的 New API / One API 站点一键扫描并导入自建积分台，免去手工复制 Cookie、用户 ID 和接口地址。
 +
-+当前扩展版本：**1.0.1**。修复扫描调用不存在的设置函数后卡在“正在扫描”的问题；增加单次请求约 4 秒、页面探测约 18 秒、页面通信约 20 秒的超时保护。未识别站点的额外只读探测最多并发 3 个，扫描结果逐条显示，扫描期间防止重复启动。
++当前扩展版本：**1.0.2**。修正把接口 401/403 直接等同于网页登录过期的提示；显示接口具体原因，区分用户 ID 问题与 HTML 网页响应，并修正 HTTP 200 业务失败时的候选 ID 重试。1.0.1 的扫描卡死修复和超时保护继续保留：单次请求约 4 秒、页面探测约 18 秒、页面通信约 20 秒；未识别站点的额外只读探测最多并发 3 个，结果逐条显示。
  
  ## 安装
  
-@@ -25,6 +27,15 @@
+@@ -25,6 +27,24 @@
  4. 勾选要收编的站点（缺用户 ID 的可以当场补填），点击「加入积分台」。
  5. 导入时扩展才会读取目标站点的 Cookie（含 httpOnly 的 `session`），并只发送给你自己的积分台。服务器会立即用该 Cookie 验证 `/api/user/self`，验证通过才保存。
  
 +## 从旧版更新
 +
-+1. 如果加载的就是本项目本地 `browser-extension` 目录，更新目录文件后，在 `edge://extensions` 或 `chrome://extensions` 找到「站点积分台 · 收编助手」，点击该扩展卡片的「重新加载」按钮，核对版本为 **1.0.1**。
++1. 如果加载的就是本项目本地 `browser-extension` 目录，更新目录文件后，在 `edge://extensions` 或 `chrome://extensions` 找到「站点积分台 · 收编助手」，点击该扩展卡片的「重新加载」按钮，核对版本为 **1.0.2**。
 +2. 若加载的是自己另外解压的副本，先用新版扩展文件替换该目录，再重新加载；扩展不会自动从 GitHub 下载更新。
 +3. 刷新目标站点网页，确认已登录，再打开扩展点击「扫描当前站点」。等待扫描期间保持扩展小窗口打开。
 +4. 在浏览器正常响应的情况下，单站约 20 秒内应得到结果或明确错误；如果显示超时，按提示检查目标网页或网络，不需要一直等待。
 +
 +本次修复解决扩展扫描卡住，不代表新增了对所有网站的支持，也不代表解决了 AnyRouter 向云端请求返回验证网页的问题。导入验证和后续签到仍由积分台服务器执行。
 +
++## 网页已登录，但扩展提示接口未授权
++
++- 「已登录」表示账号接口确实返回了可识别的用户信息；1.0.2 不再单凭 401/403 断言浏览器已退出登录，而是显示 HTTP 状态和接口返回原因。
++- 若显示「核对用户 ID」，以目标站点 `self` 请求中 `New-Api-User` 的数字为准，在结果中补填或更正，再勾选该账号并点击「加入积分台」。积分台验证登录态通过后才会保存，补填本身不代表认证成功。
++- 若显示「接口未授权」，查看下方保留的具体原因；可以核对用户 ID 后手动勾选提交验证。不要仅凭这个状态反复退出登录或重置积分台导入 Token。
++- 若显示「接口返回网页」，说明账号接口返回的是 HTML，本次无法确认登录状态。先在目标网站正常完成登录或访问验证；这与模型 API Key 无关。
++- HTTP 200 携带 `success: false` 不会再被当作已认证用户；验证网页也不会再被当作确认支持签到的依据。
++- 这些修复改善识别、诊断和录入，不保证能通过 AnyRouter 的站点防护。扫描在本地成功，也不等于 Cloudflare 上的导入验证与签到一定成功。
++
  ## 隐私边界
  
  - 不读取浏览历史，不扫描未打开的站点；只探测你主动点按钮时的当前标签页和已打开标签页。
+--- a/browser-extension/detector.js
++++ b/browser-extension/detector.js
+@@ -75,6 +75,7 @@
+   const hint = JSON.stringify(statusData || {}).match(/"(checkin[_-]?enabled|checkinEnabled|sign[_-]?in[_-]?enabled)"\s*:\s*(true|1)/i);
+   if (hint) return true;
+   if (!checkinProbe) return null;
++  if (checkinProbe.responseType === 'html' || checkinProbe.verificationRequired) return null;
+   if (checkinProbe.status === 200 && checkinProbe.data && typeof checkinProbe.data === 'object') {
+     if (checkinProbe.data.success === false && checkinProbe.data.message && !/未登录|登录/i.test(checkinProbe.data.message)) return true;
+     return true;
+@@ -92,7 +93,16 @@
+   };
+   const statusIsPanel = isPanelStatus(probe.status);
+   const selfData = probe.self?.data?.data;
+-  const selfIsUser = probe.self?.status === 200 && selfData && typeof selfData === 'object' && (selfData.id !== undefined || selfData.quota !== undefined || selfData.username !== undefined);
++  const selfIsUser = probe.self?.status === 200 && probe.self?.data?.success !== false && probe.self?.data?.ok !== false
++    && selfData && typeof selfData === 'object' && (selfData.id !== undefined || selfData.quota !== undefined || selfData.username !== undefined);
++  const rawMessage = probe.self?.data?.message ?? probe.self?.data?.msg ?? probe.self?.data?.error?.message ?? probe.self?.data?.error;
++  const selfMessage = typeof rawMessage === 'string' ? rawMessage.slice(0, 240) : '';
++  if (!selfIsUser && (probe.self?.responseType === 'html' || probe.self?.verificationRequired)) {
++    if (statusIsPanel) { result.panelType = 'newapi'; result.adapter = 'New API Adapter'; }
++    result.status = 'verification-required';
++    result.error = `账号接口返回网页（HTTP ${probe.self.status}），本次无法确认登录状态。请先在目标网页完成访问验证；这不等于浏览器已退出登录。`;
++    return result;
++  }
+   if (!statusIsPanel && !selfIsUser) {
+     const discovery = probe.discovery;
+     if (discovery && (discovery.possibleCheckinEndpoints?.length || discovery.possibleBalanceEndpoints?.length)) {
+@@ -107,15 +117,18 @@
+   result.panelType = 'newapi';
+   result.adapter = 'New API Adapter';
+   if (!selfIsUser) {
+-    if ([401, 403].includes(probe.self?.status)) {
++    if (/new[-_ ]?api[-_ ]?user|用户\s*ID|用户标识|user[-_ ]?id/i.test(selfMessage)) {
++      result.status = 'missing-user-id';
++      result.error = `账号接口要求核对用户 ID（HTTP ${probe.self.status}）：${selfMessage}`;
++    } else if ([401, 403].includes(probe.self?.status) || /未登录|登录已?失效|unauthorized|not\s+logged\s+in/i.test(selfMessage)) {
+       const triedCandidates = Boolean(probe.candidates?.length);
+       result.status = triedCandidates ? 'unauthenticated' : 'missing-user-id';
+       result.error = triedCandidates
+-        ? '面板已识别，但当前浏览器登录态无效或已过期'
+-        : '已识别面板，但未自动找到用户 ID（也可能未登录），可手动补填数字 ID';
++        ? `账号接口未授权（HTTP ${probe.self.status}）${selfMessage ? `：${selfMessage}` : '：请核对用户 ID 与当前网页会话。接口未授权不能单独证明网页登录已过期。'}`
++        : `未自动找到用户 ID，请补填后交由积分台验证${selfMessage ? `；接口返回：${selfMessage}` : ''}`;
+     } else {
+       result.status = 'error';
+-      result.error = `读取用户信息失败：${probe.self?.error || `HTTP ${probe.self?.status}`}`;
++      result.error = `读取用户信息失败：${selfMessage || probe.self?.error || `HTTP ${probe.self?.status}`}`;
+     }
+     result.checkinSupported = readCheckinSupport(probe.checkin, probe.status?.data);
+     return result;
+@@ -139,8 +152,9 @@
+   const checkin = site.checkinSupported === true ? '可签到' : site.checkinSupported === null ? '签到接口未确认' : '不可签到';
+   const balance = site.balance ? ` · 余额 ${site.balance}` : '';
+   if (site.status === 'ok') return `${panelLabel} · 已登录 · ${checkin}${balance}`;
+-  if (site.status === 'missing-user-id') return `${panelLabel} · 已登录 · 未自动找到用户 ID，请补填`;
+-  if (site.status === 'unauthenticated') return `${panelLabel} · 未登录或登录已过期`;
++  if (site.status === 'missing-user-id') return `${panelLabel} · 未自动找到用户 ID 或需要核对，请补填后验证`;
++  if (site.status === 'unauthenticated') return `${panelLabel} · 接口未授权，网页登录状态尚未确认`;
++  if (site.status === 'verification-required') return `${panelLabel} · 接口返回网页，登录状态尚未确认`;
+   if (site.status === 'unknown-site') {
+     const found = site.discovery || {};
+     const parts = [];
 --- a/browser-extension/manifest.json
 +++ b/browser-extension/manifest.json
 @@ -1,7 +1,7 @@
@@ -522,7 +594,7 @@
    "manifest_version": 3,
    "name": "站点积分台 · 收编助手",
 -  "version": "1.0.0",
-+  "version": "1.0.1",
++  "version": "1.0.2",
    "description": "把浏览器里已登录的 New API / One API 站点一键扫描并导入自建积分台。只在你主动点击时扫描当前打开的标签页，不读取浏览历史。",
    "permissions": ["tabs", "cookies", "scripting", "storage"],
    "host_permissions": ["http://*/*", "https://*/*"],
@@ -559,7 +631,7 @@
    const storageEntries = () => {
      const collect = store => {
        const entries = [];
-@@ -69,15 +82,35 @@
+@@ -69,15 +82,43 @@
      return found.slice(0, 5);
    };
    const getJSON = async (path, headers = {}) => {
@@ -577,10 +649,18 @@
 -      try { data = JSON.parse(text); } catch {}
 -      return { status: response.status, data };
 +      const request = (async () => {
-+        const response = await fetch(path, { method: 'GET', headers, credentials: 'include', signal: controller.signal });
++        const response = await fetch(path, { method: 'GET', headers: { accept: 'application/json, text/plain, */*', ...headers }, credentials: 'include', cache: 'no-store', signal: controller.signal });
 +        const text = await response.text();
 +        try { return { status: response.status, data: JSON.parse(text) }; }
-+        catch { return { status: response.status, data: null, error: `接口返回网页或非 JSON 内容（HTTP ${response.status}）` }; }
++        catch {
++          const isHtml = /text\/html/i.test(response.headers?.get?.('content-type') || '') || /^\s*<(?:!doctype|html|head|body|script)\b/i.test(text);
++          return {
++            status: response.status, data: null,
++            responseType: isHtml ? 'html' : 'text',
++            verificationRequired: isHtml && /acw_sc__v2|cdn_sec_tc|cf-chl-|challenge-platform|turnstile|just a moment/i.test(text),
++            error: `接口返回${isHtml ? '网页，无法据此确认登录状态' : '非 JSON 内容'}（HTTP ${response.status}）`
++          };
++        }
 +      })();
 +      const timeout = new Promise(resolve => {
 +        timer = setTimeout(() => {
@@ -602,7 +682,7 @@
    };
    const discoverInPage = async getJSON => {
      const paths = ['/api/user', '/api/user/self', '/api/me', '/api/profile', '/api/account', '/api/points', '/api/balance', '/api/user/points', '/api/user/balance', '/api/checkin/status', '/api/signin/status', '/api/checkin', '/api/user/checkin'];
-@@ -95,15 +128,20 @@
+@@ -95,15 +136,20 @@
      };
      const matches = (keys, hints) => hints.some(hint => keys.has(hint));
      const out = { possibleUserEndpoints: [], possibleBalanceEndpoints: [], possibleCheckinEndpoints: [], notes: ['仅只读 GET 探测，未执行任何写请求'] };
@@ -632,7 +712,37 @@
      return out;
    };
    return (async () => {
-@@ -134,23 +172,29 @@
+@@ -111,19 +157,25 @@
+     const candidates = candidatesFromStorage(storageEntries());
+     const userId = candidates[0] || '';
+     let self = await getJSON('/api/user/self', userId ? { 'new-api-user': userId } : {});
+-    if (self.status === 200 && NUMERIC.test(String(self.data?.data?.id ?? ''))) {
++    const hasUser = result => result.status === 200 && result.data?.success !== false && result.data?.ok !== false
++      && result.data?.data && typeof result.data.data === 'object'
++      && ['id', 'quota', 'username'].some(key => result.data.data[key] !== undefined);
++    if (hasUser(self) && NUMERIC.test(String(self.data.data.id ?? ''))) {
+       candidates.unshift(String(self.data.data.id));
+-    } else if (self.status !== 200 && candidates.length > 1) {
++    } else if (!hasUser(self) && self.responseType !== 'html' && candidates.length > 1) {
+       for (const candidate of candidates.slice(1)) {
++        if (Date.now() >= deadline) break;
+         const retry = await getJSON('/api/user/self', { 'new-api-user': candidate });
+-        if (retry.status === 200) { self = retry; candidates.unshift(candidate); break; }
++        self = retry;
++        if (hasUser(retry)) { candidates.unshift(candidate); break; }
++        if (retry.responseType === 'html') break;
+       }
+     }
+     const checkin = await getJSON('/api/user/checkin');
+     // 未识别面板时做通用发现：只读 GET，绝不 POST/PUT/PATCH。
+     const looksPanel = status.status === 200 && status.data?.data && typeof status.data.data === 'object'
+       && ['system_name', 'version', 'start_time', 'quota_per_unit'].some(key => key in status.data.data);
+-    const looksUser = self.status === 200 && self.data?.data && typeof self.data.data === 'object';
++    const looksUser = hasUser(self);
+     let discovery = null;
+     if (!looksPanel && !looksUser) {
+       discovery = await discoverInPage(getJSON);
+@@ -134,23 +186,29 @@
        status, self, checkin,
        userId: candidates[0] || '',
        candidates,
@@ -669,7 +779,7 @@
    } catch (error) {
      return { origin: tab.origin, panelType: 'unsupported', status: 'error', error: `页面探测失败：${error.message}`, loggedIn: false, importable: false, userId: '', balance: null, checkinSupported: null, name: tab.origin };
    }
-@@ -160,14 +204,19 @@
+@@ -160,14 +218,19 @@
    const results = [];
    let active = 0;
    const queue = [...targets];
@@ -692,7 +802,57 @@
      }
    }));
    return results;
-@@ -219,7 +268,7 @@
+@@ -179,8 +242,9 @@
+ 
+ function badge(site) {
+   if (site.status === 'ok') return '<span class="badge ok">✅ 已登录</span>';
+-  if (site.status === 'missing-user-id') return '<span class="badge warn">⚠️ 缺用户 ID</span>';
+-  if (site.status === 'unauthenticated') return '<span class="badge bad">❌ 未登录</span>';
++  if (site.status === 'missing-user-id') return '<span class="badge warn">⚠️ 核对用户 ID</span>';
++  if (site.status === 'unauthenticated') return '<span class="badge bad">⚠️ 接口未授权</span>';
++  if (site.status === 'verification-required') return '<span class="badge warn">⚠️ 接口返回网页</span>';
+   if (site.status === 'unknown-site') return '<span class="badge warn">⚠️ Unknown Site</span>';
+   if (site.status === 'error') return '<span class="badge bad">⚠️ 探测失败</span>';
+   return '<span class="badge mute">— 非支持站点</span>';
+@@ -191,14 +255,14 @@
+   $('#results').innerHTML = items.map((site, index) => `
+     <div class="site" data-origin="${site.origin}">
+       <div class="head">
+-        ${site.importable ? `<input type="checkbox" class="pick" data-origin="${site.origin}" checked>` : ''}
++        ${site.importable || ['missing-user-id', 'unauthenticated'].includes(site.status) ? `<input type="checkbox" class="pick" data-origin="${site.origin}" ${site.importable ? 'checked' : ''}>` : ''}
+         <span class="name">${escapeHtml(site.name)}</span>
+         <span class="origin">${escapeHtml(site.origin.replace(/^https?:\/\//, ''))}</span>
+         ${badge(site)}
+       </div>
+       <p class="desc">${escapeHtml(describeSite(site))}</p>
+-      ${site.status === 'missing-user-id' ? `<div class="uid-row">用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.candidates?.[0] || '')}" placeholder="填数字 ID"></div>` : ''}
+-      ${site.error && site.status !== 'missing-user-id' ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
++      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">可从目标站点 self 请求的 New-Api-User 核对；补填后由积分台验证，通过才保存。</p>` : ''}
++      ${site.error ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
+     </div>`).join('') || '<p class="hint">还没有扫描结果。</p>';
+   document.querySelectorAll('.uid-input').forEach(input => {
+     input.oninput = () => {
+@@ -209,17 +273,25 @@
+       refreshImportButton();
+     };
+   });
+-  document.querySelectorAll('.pick').forEach(box => { box.onchange = refreshImportButton; });
++  document.querySelectorAll('.pick').forEach(box => {
++    box.onchange = () => {
++      const site = scanResults.get(box.dataset.origin);
++      if (box.checked && site && ['missing-user-id', 'unauthenticated'].includes(site.status)) {
++        site.importable = /^\d{1,20}$/.test(site.userId || '');
++      }
++      refreshImportButton();
++    };
++  });
+   refreshImportButton();
+ }
+ 
+ function selectedSites() {
+-  return [...document.querySelectorAll('.pick:checked')].map(box => scanResults.get(box.dataset.origin)).filter(Boolean);
++  return [...document.querySelectorAll('.pick:checked')].map(box => scanResults.get(box.dataset.origin)).filter(site => site?.importable);
+ }
  
  function refreshImportButton() {
    const settingsReady = settings.hubUrl && settings.importToken;
@@ -701,7 +861,7 @@
    if (!settingsReady) $('#importStatus').textContent = '请先在「积分台连接设置」里填写地址与导入 Token。';
  }
  
-@@ -269,17 +318,25 @@
+@@ -269,17 +341,25 @@
    renderResults();
  }
  
@@ -729,7 +889,7 @@
    }
    const { targets } = dedupeOrigins(tabs, settings.hubUrl);
    if (!targets.length) { $('#scanStatus').textContent = '没有可扫描的 http/https 标签页。'; renderResults(); return; }
-@@ -287,8 +344,16 @@
+@@ -287,8 +367,16 @@
    const sites = await scan(targets);
    for (const site of sites) scanResults.set(site.origin, site);
    const okCount = sites.filter(site => site.status === 'ok').length;
@@ -3576,9 +3736,70 @@
    decipher.setAuthTag(tag);
    return Buffer.concat([decipher.update(body), decipher.final()]).toString('utf8');
  }
+--- a/test/detector.test.js
++++ b/test/detector.test.js
+@@ -71,13 +71,14 @@
+   assert.match(describeSite(site), /未自动找到用户 ID/);
+ });
+ 
+-test('reports an expired login after candidate ids were tried', () => {
++test('reports interface authorization failure without claiming the browser login expired', () => {
+   const site = detectSite({
+     origin: 'https://a.example.com', title: '一元站',
+     status: statusOk, self: { status: 401, data: null }, checkin: { status: 0 }, userId: '', candidates: ['42', '77']
+   });
+   assert.equal(site.status, 'unauthenticated');
+-  assert.match(describeSite(site), /未登录或登录已过期/);
++  assert.match(describeSite(site), /接口未授权/);
++  assert.doesNotMatch(describeSite(site), /登录已过期/);
+ });
+ 
+ test('marks non-panel sites as unsupported', () => {
+@@ -139,3 +140,41 @@
+   assert.equal(site.status, 'unsupported');
+   assert.match(describeSite(site), /非支持站点/);
+ });
++
++test('user ID mismatch is exposed for correction instead of being labelled an expired session', () => {
++  const site = detectSite({ origin: 'https://fixture.example', title: 'Any Router', status: statusOk,
++    self: { status: 403, data: { success: false, message: 'New-Api-User 用户 ID 不匹配' } }, userId: '11', candidates: ['11'] });
++  assert.equal(site.status, 'missing-user-id');
++  assert.match(site.error, /用户 ID 不匹配/);
++  assert.equal(site.loggedIn, false);
++});
++
++test('HTTP 403 JSON message remains visible without making a browser session claim', () => {
++  const site = detectSite({ origin: 'https://fixture.example', title: 'Any Router', status: statusOk,
++    self: { status: 403, data: { message: 'Forbidden: request blocked' } }, candidates: ['42'] });
++  assert.equal(site.status, 'unauthenticated');
++  assert.match(site.error, /Forbidden: request blocked/);
++  assert.match(describeSite(site), /登录状态尚未确认/);
++});
++
++test('HTTP 200 with success false and stale user data is not a logged-in account', () => {
++  const site = detectSite({ origin: 'https://fixture.example', title: 'Any Router', status: statusOk,
++    self: { status: 200, data: { success: false, message: '登录失效', data: { id: 42, quota: 1000 } } }, candidates: ['42'] });
++  assert.equal(site.loggedIn, false);
++  assert.equal(site.importable, false);
++});
++
++test('HTML response is displayed as a page response even when the panel itself is recognized', () => {
++  const site = detectSite({ origin: 'https://fixture.example', title: 'Any Router', status: statusOk,
++    self: { status: 403, data: null, responseType: 'html' }, candidates: ['42'] });
++  assert.equal(site.status, 'verification-required');
++  assert.match(site.error, /HTTP 403/);
++  assert.equal(site.importable, false);
++});
++
++test('a browser verification page does not prove the check-in endpoint is usable', () => {
++  const site = detectSite({ origin: 'https://fixture.example', title: 'Any Router', status: statusOk,
++    self: selfOk, userId: '42', candidates: ['42'], checkin: { status: 403, data: null, responseType: 'html' } });
++  assert.equal(site.loggedIn, true);
++  assert.equal(site.checkinSupported, null);
++});
 --- /dev/null
 +++ b/test/extensionScan.test.js
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,273 @@
 +import test from 'node:test';
 +import assert from 'node:assert/strict';
 +import fs from 'node:fs';
@@ -3595,10 +3816,10 @@
 +  checkin: { status: 200, data: { success: true } }
 +};
 +
-+function makeProbe(fetch) {
++function makeProbe(fetch, storage = {}) {
 +  return vm.runInNewContext(`${probeSource}\nprobeInPage;`, {
 +    location: { origin: fixture.origin }, document: { title: fixture.title },
-+    localStorage: emptyStorage, sessionStorage: emptyStorage,
++    localStorage: storage.localStorage || emptyStorage, sessionStorage: storage.sessionStorage || emptyStorage,
 +    fetch, AbortController, Date, setTimeout, clearTimeout
 +  });
 +}
@@ -3612,8 +3833,22 @@
 +    return nodes.get(selector);
 +  };
 +  const calls = { tabs: 0, injections: 0 };
++  const controls = { ids: [], picks: [] };
++  const querySelectorAll = selector => {
++    const html = node('#results').innerHTML;
++    if (selector === '.uid-input') {
++      controls.ids = [...html.matchAll(/class="uid-input" data-origin="([^"]+)" value="([^"]*)"/g)].map(match => ({ dataset: { origin: match[1] }, value: match[2] }));
++      return controls.ids;
++    }
++    if (selector === '.pick') {
++      controls.picks = [...html.matchAll(/class="pick" data-origin="([^"]+)"([^>]*)>/g)].map(match => ({ dataset: { origin: match[1] }, checked: /\bchecked\b/.test(match[2]) }));
++      return controls.picks;
++    }
++    if (selector === '.pick:checked') return controls.picks.filter(box => box.checked);
++    return [];
++  };
 +  const context = {
-+    document: { querySelector: node, querySelectorAll: () => [] },
++    document: { querySelector: node, querySelectorAll },
 +    chrome: {
 +      runtime: {},
 +      storage: { local: {
@@ -3639,7 +3874,7 @@
 +  const code = source.replace(/^import[^\n]*\n/gm, '') + '\n;globalThis.scanTest = { runScan, getResults: () => [...scanResults.values()] };';
 +  vm.runInNewContext(code, context);
 +  await settle();
-+  return { ...context.scanTest, node, calls };
++  return { ...context.scanTest, node, calls, controls };
 +}
 +
 +test('extension scan uses the saved hub settings and returns an importable account', async () => {
@@ -3770,6 +4005,74 @@
 +  assert.equal(result.timedOut, true);
 +  assert.equal(detectSite(result).importable, true);
 +});
++
++test('HTTP 200 business authentication failure retries another candidate user ID', async () => {
++  const entries = [['uid', '11'], ['user', JSON.stringify({ id: 42 })]];
++  const storage = { length: entries.length, key: index => entries[index][0], getItem: key => entries.find(entry => entry[0] === key)?.[1] };
++  const tried = [];
++  const probe = makeProbe(async (path, options) => {
++    if (path === '/api/status') return response(fixture.status.data);
++    if (path === '/api/user/self') {
++      tried.push(options.headers['new-api-user']);
++      return response(options.headers['new-api-user'] === '42' ? fixture.self.data : { success: false, message: '用户 ID 不匹配' });
++    }
++    return response({ success: true });
++  }, { localStorage: storage });
++  const result = await probe('https://hub.example');
++  assert.deepEqual(tried, ['11', '42']);
++  assert.equal(detectSite(result).userId, '42');
++  assert.equal(detectSite(result).loggedIn, true);
++});
++
++test('verification HTML is distinguished from an expired login and does not cycle user IDs', async () => {
++  const entries = [['uid', '11'], ['user', JSON.stringify({ id: 42 })]];
++  const storage = { length: entries.length, key: index => entries[index][0], getItem: key => entries.find(entry => entry[0] === key)?.[1] };
++  let accountReads = 0;
++  const probe = makeProbe(async path => {
++    if (path === '/api/status') return response(fixture.status.data);
++    if (path === '/api/user/self') {
++      accountReads++;
++      return { status: 403, text: async () => '<html><script>var acw_sc__v2 = "fixture";</script></html>' };
++    }
++    return response({ success: true });
++  }, { localStorage: storage });
++  const result = await probe('https://hub.example');
++  assert.equal(accountReads, 1);
++  assert.equal(result.self.responseType, 'html');
++  assert.equal(detectSite(result).status, 'verification-required');
++});
++
++test('manual user ID completion supplies a selectable account and preserves server verification', async () => {
++  const popup = await makePopup({ inject(_request, callback) {
++    callback([{ result: { ...fixture, userId: '', candidates: [], self: { status: 401, data: { message: '缺少 New-Api-User 请求头' } } } }]);
++  } });
++  await popup.runScan('current');
++  assert.equal(popup.controls.ids.length, 1);
++  assert.equal(popup.controls.picks.length, 1);
++  assert.equal(popup.node('#importBtn').disabled, true);
++  popup.controls.ids[0].value = '42';
++  popup.controls.ids[0].oninput();
++  popup.controls.picks[0].checked = true;
++  popup.controls.picks[0].onchange();
++  assert.equal(popup.node('#importBtn').disabled, false);
++  popup.controls.ids[0].value = '';
++  popup.controls.ids[0].oninput();
++  assert.equal(popup.node('#importBtn').disabled, true);
++});
++
++test('unauthorized account shows the actual reason and permits explicit user ID verification', async () => {
++  const popup = await makePopup({ inject(_request, callback) {
++    callback([{ result: { ...fixture, self: { status: 403, data: { message: 'Forbidden: account request denied' } } } }]);
++  } });
++  await popup.runScan('current');
++  assert.match(popup.node('#results').innerHTML, /接口未授权/);
++  assert.match(popup.node('#results').innerHTML, /Forbidden: account request denied/);
++  assert.doesNotMatch(popup.node('#results').innerHTML, /当前浏览器登录态无效或已过期/);
++  assert.equal(popup.node('#importBtn').disabled, true);
++  popup.controls.picks[0].checked = true;
++  popup.controls.picks[0].onchange();
++  assert.equal(popup.node('#importBtn').disabled, false);
++});
 --- /dev/null
 +++ b/wrangler.jsonc
 @@ -0,0 +1,25 @@
@@ -3837,13 +4140,23 @@
 +exit /b 1
 --- /dev/null
 +++ b/验证记录.md
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,59 @@
 +# Cloudflare 适配验证记录
 +
 +- 版本：`1.0.0-cf.1`
 +- 日期：2026-12-05；用户时区：Asia/Shanghai。
 +- 来源：`fox988r/checkin-hub`，提交 `1c5f9549abadbf4e37caa527f75549d23f57b58e`。
 +- 验证环境：Windows、Node.js 24.17.0、Wrangler 4.171.0、Miniflare 5.20261201.0-beta / workerd 1.20261201.1。
++
++## 浏览器扩展 1.0.2：登录检测误判修正
++
++- 不再单凭账号接口的 401/403 断言网页登录已过期；改为接口未授权，保留 HTTP 状态和服务器返回的原因。
++- 区分用户 ID 不匹配、HTML 网页响应与确实返回账号数据的情况；HTTP 200 携带 `success: false` 或 `ok: false` 不算认证成功。
++- HTTP 200 业务失败时继续尝试其他候选用户 ID；返回 HTML 时停止轮换 ID，避免把验证网页当作账号信息或可签到的依据。
++- 给未授权/缺少 ID 的结果增加手动核对和勾选入口，只有数字 ID 有效且用户选中时才能提交；登录态仍由积分台后端验证，通过后才保存。
++- 新增 **9** 项测试，并修正 1 项旧测试中把接口未授权等同于网页登录过期的预期；本次 `npm run test:upstream` 共 **136** 项通过、0 失败，退出码 0，见 `verification/extension-1.0.2-tests.txt`。
++- 验证为真实扩展源码的 Node.js/VM 与浏览器 API 夹具测试；没有使用用户 Cookie，没有实测真实 AnyRouter 登录、导入或签到成功。Cloudflare 后端代码和数据结构未改动。
++- 同一加载目录更新后需要重新加载扩展，核对版本为 **1.0.2**。站点仍可能要求访问验证；此修复不能作为已解决 AnyRouter 云端签到的证明。
 +
 +## 浏览器扩展 1.0.1：扫描卡住修复
 +
@@ -3855,7 +4168,7 @@
 +- 证据为 Node.js VM 中执行真实扩展源码、模拟 DOM 和浏览器 API 的测试；超时测试使用缩短的测试时间。未启动真实浏览器，也未读取或使用用户 Cookie；未声称已验证真实星驰或 AnyRouter 账号。
 +- 用户需要在 `edge://extensions` 或 `chrome://extensions` 重新加载已安装的本地扩展，才能启用新版。详见 `browser-extension/README.md`。
 +
-+## 已通过
++## Cloudflare 初始适配验证（1.0.0-cf.1）
 +
 +最终执行 `npm test`，命令退出码为 **0**。
 +

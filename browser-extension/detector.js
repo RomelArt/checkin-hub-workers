@@ -75,6 +75,7 @@ export function readCheckinSupport(checkinProbe, statusData) {
   const hint = JSON.stringify(statusData || {}).match(/"(checkin[_-]?enabled|checkinEnabled|sign[_-]?in[_-]?enabled)"\s*:\s*(true|1)/i);
   if (hint) return true;
   if (!checkinProbe) return null;
+  if (checkinProbe.responseType === 'html' || checkinProbe.verificationRequired) return null;
   if (checkinProbe.status === 200 && checkinProbe.data && typeof checkinProbe.data === 'object') {
     if (checkinProbe.data.success === false && checkinProbe.data.message && !/未登录|登录/i.test(checkinProbe.data.message)) return true;
     return true;
@@ -92,7 +93,16 @@ export function detectSite(probe) {
   };
   const statusIsPanel = isPanelStatus(probe.status);
   const selfData = probe.self?.data?.data;
-  const selfIsUser = probe.self?.status === 200 && selfData && typeof selfData === 'object' && (selfData.id !== undefined || selfData.quota !== undefined || selfData.username !== undefined);
+  const selfIsUser = probe.self?.status === 200 && probe.self?.data?.success !== false && probe.self?.data?.ok !== false
+    && selfData && typeof selfData === 'object' && (selfData.id !== undefined || selfData.quota !== undefined || selfData.username !== undefined);
+  const rawMessage = probe.self?.data?.message ?? probe.self?.data?.msg ?? probe.self?.data?.error?.message ?? probe.self?.data?.error;
+  const selfMessage = typeof rawMessage === 'string' ? rawMessage.slice(0, 240) : '';
+  if (!selfIsUser && (probe.self?.responseType === 'html' || probe.self?.verificationRequired)) {
+    if (statusIsPanel) { result.panelType = 'newapi'; result.adapter = 'New API Adapter'; }
+    result.status = 'verification-required';
+    result.error = `账号接口返回网页（HTTP ${probe.self.status}），本次无法确认登录状态。请先在目标网页完成访问验证；这不等于浏览器已退出登录。`;
+    return result;
+  }
   if (!statusIsPanel && !selfIsUser) {
     const discovery = probe.discovery;
     if (discovery && (discovery.possibleCheckinEndpoints?.length || discovery.possibleBalanceEndpoints?.length)) {
@@ -107,15 +117,18 @@ export function detectSite(probe) {
   result.panelType = 'newapi';
   result.adapter = 'New API Adapter';
   if (!selfIsUser) {
-    if ([401, 403].includes(probe.self?.status)) {
+    if (/new[-_ ]?api[-_ ]?user|用户\s*ID|用户标识|user[-_ ]?id/i.test(selfMessage)) {
+      result.status = 'missing-user-id';
+      result.error = `账号接口要求核对用户 ID（HTTP ${probe.self.status}）：${selfMessage}`;
+    } else if ([401, 403].includes(probe.self?.status) || /未登录|登录已?失效|unauthorized|not\s+logged\s+in/i.test(selfMessage)) {
       const triedCandidates = Boolean(probe.candidates?.length);
       result.status = triedCandidates ? 'unauthenticated' : 'missing-user-id';
       result.error = triedCandidates
-        ? '面板已识别，但当前浏览器登录态无效或已过期'
-        : '已识别面板，但未自动找到用户 ID（也可能未登录），可手动补填数字 ID';
+        ? `账号接口未授权（HTTP ${probe.self.status}）${selfMessage ? `：${selfMessage}` : '：请核对用户 ID 与当前网页会话。接口未授权不能单独证明网页登录已过期。'}`
+        : `未自动找到用户 ID，请补填后交由积分台验证${selfMessage ? `；接口返回：${selfMessage}` : ''}`;
     } else {
       result.status = 'error';
-      result.error = `读取用户信息失败：${probe.self?.error || `HTTP ${probe.self?.status}`}`;
+      result.error = `读取用户信息失败：${selfMessage || probe.self?.error || `HTTP ${probe.self?.status}`}`;
     }
     result.checkinSupported = readCheckinSupport(probe.checkin, probe.status?.data);
     return result;
@@ -139,8 +152,9 @@ export function describeSite(site) {
   const checkin = site.checkinSupported === true ? '可签到' : site.checkinSupported === null ? '签到接口未确认' : '不可签到';
   const balance = site.balance ? ` · 余额 ${site.balance}` : '';
   if (site.status === 'ok') return `${panelLabel} · 已登录 · ${checkin}${balance}`;
-  if (site.status === 'missing-user-id') return `${panelLabel} · 已登录 · 未自动找到用户 ID，请补填`;
-  if (site.status === 'unauthenticated') return `${panelLabel} · 未登录或登录已过期`;
+  if (site.status === 'missing-user-id') return `${panelLabel} · 未自动找到用户 ID 或需要核对，请补填后验证`;
+  if (site.status === 'unauthenticated') return `${panelLabel} · 接口未授权，网页登录状态尚未确认`;
+  if (site.status === 'verification-required') return `${panelLabel} · 接口返回网页，登录状态尚未确认`;
   if (site.status === 'unknown-site') {
     const found = site.discovery || {};
     const parts = [];

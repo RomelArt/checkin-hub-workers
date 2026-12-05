@@ -71,13 +71,14 @@ test('reports a recognized panel with a missing user id for manual completion', 
   assert.match(describeSite(site), /未自动找到用户 ID/);
 });
 
-test('reports an expired login after candidate ids were tried', () => {
+test('reports interface authorization failure without claiming the browser login expired', () => {
   const site = detectSite({
     origin: 'https://a.example.com', title: '一元站',
     status: statusOk, self: { status: 401, data: null }, checkin: { status: 0 }, userId: '', candidates: ['42', '77']
   });
   assert.equal(site.status, 'unauthenticated');
-  assert.match(describeSite(site), /未登录或登录已过期/);
+  assert.match(describeSite(site), /接口未授权/);
+  assert.doesNotMatch(describeSite(site), /登录已过期/);
 });
 
 test('marks non-panel sites as unsupported', () => {
@@ -138,4 +139,42 @@ test('sites with no discovery hints stay plainly unsupported', () => {
   });
   assert.equal(site.status, 'unsupported');
   assert.match(describeSite(site), /非支持站点/);
+});
+
+test('user ID mismatch is exposed for correction instead of being labelled an expired session', () => {
+  const site = detectSite({ origin: 'https://fixture.example', title: 'Any Router', status: statusOk,
+    self: { status: 403, data: { success: false, message: 'New-Api-User 用户 ID 不匹配' } }, userId: '11', candidates: ['11'] });
+  assert.equal(site.status, 'missing-user-id');
+  assert.match(site.error, /用户 ID 不匹配/);
+  assert.equal(site.loggedIn, false);
+});
+
+test('HTTP 403 JSON message remains visible without making a browser session claim', () => {
+  const site = detectSite({ origin: 'https://fixture.example', title: 'Any Router', status: statusOk,
+    self: { status: 403, data: { message: 'Forbidden: request blocked' } }, candidates: ['42'] });
+  assert.equal(site.status, 'unauthenticated');
+  assert.match(site.error, /Forbidden: request blocked/);
+  assert.match(describeSite(site), /登录状态尚未确认/);
+});
+
+test('HTTP 200 with success false and stale user data is not a logged-in account', () => {
+  const site = detectSite({ origin: 'https://fixture.example', title: 'Any Router', status: statusOk,
+    self: { status: 200, data: { success: false, message: '登录失效', data: { id: 42, quota: 1000 } } }, candidates: ['42'] });
+  assert.equal(site.loggedIn, false);
+  assert.equal(site.importable, false);
+});
+
+test('HTML response is displayed as a page response even when the panel itself is recognized', () => {
+  const site = detectSite({ origin: 'https://fixture.example', title: 'Any Router', status: statusOk,
+    self: { status: 403, data: null, responseType: 'html' }, candidates: ['42'] });
+  assert.equal(site.status, 'verification-required');
+  assert.match(site.error, /HTTP 403/);
+  assert.equal(site.importable, false);
+});
+
+test('a browser verification page does not prove the check-in endpoint is usable', () => {
+  const site = detectSite({ origin: 'https://fixture.example', title: 'Any Router', status: statusOk,
+    self: selfOk, userId: '42', candidates: ['42'], checkin: { status: 403, data: null, responseType: 'html' } });
+  assert.equal(site.loggedIn, true);
+  assert.equal(site.checkinSupported, null);
 });

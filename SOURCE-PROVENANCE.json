@@ -19,7 +19,6 @@
     "adapters/generic-json.js",
     "adapters/new-api.js",
     "adapters/one-api.js",
-    "browser-extension/detector.js",
     "browser-extension/popup.css",
     "browser-extension/popup.html",
     "notifiers/webhook.js",
@@ -37,7 +36,6 @@
     "test/adapters.test.js",
     "test/browserImport.test.js",
     "test/declarative.test.js",
-    "test/detector.test.js",
     "test/discovery.test.js",
     "test/gateway.test.js",
     "test/notifiers.test.js",
@@ -52,6 +50,7 @@
     "README.md",
     "adapters/registry.js",
     "browser-extension/README.md",
+    "browser-extension/detector.js",
     "browser-extension/manifest.json",
     "browser-extension/popup.js",
     "notifiers/registry.js",
@@ -61,7 +60,8 @@
     "src/browser.js",
     "src/gateway.js",
     "src/server.js",
-    "src/store.js"
+    "src/store.js",
+    "test/detector.test.js"
   ],
   "addedFiles": [
     ".dev.vars.example",

@@ -14,10 +14,10 @@ const fixture = {
   checkin: { status: 200, data: { success: true } }
 };
 
-function makeProbe(fetch) {
+function makeProbe(fetch, storage = {}) {
   return vm.runInNewContext(`${probeSource}\nprobeInPage;`, {
     location: { origin: fixture.origin }, document: { title: fixture.title },
-    localStorage: emptyStorage, sessionStorage: emptyStorage,
+    localStorage: storage.localStorage || emptyStorage, sessionStorage: storage.sessionStorage || emptyStorage,
     fetch, AbortController, Date, setTimeout, clearTimeout
   });
 }
@@ -31,8 +31,22 @@ async function makePopup({ inject, query, timerCap = 35 } = {}) {
     return nodes.get(selector);
   };
   const calls = { tabs: 0, injections: 0 };
+  const controls = { ids: [], picks: [] };
+  const querySelectorAll = selector => {
+    const html = node('#results').innerHTML;
+    if (selector === '.uid-input') {
+      controls.ids = [...html.matchAll(/class="uid-input" data-origin="([^"]+)" value="([^"]*)"/g)].map(match => ({ dataset: { origin: match[1] }, value: match[2] }));
+      return controls.ids;
+    }
+    if (selector === '.pick') {
+      controls.picks = [...html.matchAll(/class="pick" data-origin="([^"]+)"([^>]*)>/g)].map(match => ({ dataset: { origin: match[1] }, checked: /\bchecked\b/.test(match[2]) }));
+      return controls.picks;
+    }
+    if (selector === '.pick:checked') return controls.picks.filter(box => box.checked);
+    return [];
+  };
   const context = {
-    document: { querySelector: node, querySelectorAll: () => [] },
+    document: { querySelector: node, querySelectorAll },
     chrome: {
       runtime: {},
       storage: { local: {
@@ -58,7 +72,7 @@ async function makePopup({ inject, query, timerCap = 35 } = {}) {
   const code = source.replace(/^import[^\n]*\n/gm, '') + '\n;globalThis.scanTest = { runScan, getResults: () => [...scanResults.values()] };';
   vm.runInNewContext(code, context);
   await settle();
-  return { ...context.scanTest, node, calls };
+  return { ...context.scanTest, node, calls, controls };
 }
 
 test('extension scan uses the saved hub settings and returns an importable account', async () => {
@@ -188,4 +202,72 @@ test('optional check-in probe timeout preserves a successfully identified accoun
   const result = await probe('https://hub.example', { requestTimeoutMs: 5, totalTimeoutMs: 50 });
   assert.equal(result.timedOut, true);
   assert.equal(detectSite(result).importable, true);
+});
+
+test('HTTP 200 business authentication failure retries another candidate user ID', async () => {
+  const entries = [['uid', '11'], ['user', JSON.stringify({ id: 42 })]];
+  const storage = { length: entries.length, key: index => entries[index][0], getItem: key => entries.find(entry => entry[0] === key)?.[1] };
+  const tried = [];
+  const probe = makeProbe(async (path, options) => {
+    if (path === '/api/status') return response(fixture.status.data);
+    if (path === '/api/user/self') {
+      tried.push(options.headers['new-api-user']);
+      return response(options.headers['new-api-user'] === '42' ? fixture.self.data : { success: false, message: '用户 ID 不匹配' });
+    }
+    return response({ success: true });
+  }, { localStorage: storage });
+  const result = await probe('https://hub.example');
+  assert.deepEqual(tried, ['11', '42']);
+  assert.equal(detectSite(result).userId, '42');
+  assert.equal(detectSite(result).loggedIn, true);
+});
+
+test('verification HTML is distinguished from an expired login and does not cycle user IDs', async () => {
+  const entries = [['uid', '11'], ['user', JSON.stringify({ id: 42 })]];
+  const storage = { length: entries.length, key: index => entries[index][0], getItem: key => entries.find(entry => entry[0] === key)?.[1] };
+  let accountReads = 0;
+  const probe = makeProbe(async path => {
+    if (path === '/api/status') return response(fixture.status.data);
+    if (path === '/api/user/self') {
+      accountReads++;
+      return { status: 403, text: async () => '<html><script>var acw_sc__v2 = "fixture";</script></html>' };
+    }
+    return response({ success: true });
+  }, { localStorage: storage });
+  const result = await probe('https://hub.example');
+  assert.equal(accountReads, 1);
+  assert.equal(result.self.responseType, 'html');
+  assert.equal(detectSite(result).status, 'verification-required');
+});
+
+test('manual user ID completion supplies a selectable account and preserves server verification', async () => {
+  const popup = await makePopup({ inject(_request, callback) {
+    callback([{ result: { ...fixture, userId: '', candidates: [], self: { status: 401, data: { message: '缺少 New-Api-User 请求头' } } } }]);
+  } });
+  await popup.runScan('current');
+  assert.equal(popup.controls.ids.length, 1);
+  assert.equal(popup.controls.picks.length, 1);
+  assert.equal(popup.node('#importBtn').disabled, true);
+  popup.controls.ids[0].value = '42';
+  popup.controls.ids[0].oninput();
+  popup.controls.picks[0].checked = true;
+  popup.controls.picks[0].onchange();
+  assert.equal(popup.node('#importBtn').disabled, false);
+  popup.controls.ids[0].value = '';
+  popup.controls.ids[0].oninput();
+  assert.equal(popup.node('#importBtn').disabled, true);
+});
+
+test('unauthorized account shows the actual reason and permits explicit user ID verification', async () => {
+  const popup = await makePopup({ inject(_request, callback) {
+    callback([{ result: { ...fixture, self: { status: 403, data: { message: 'Forbidden: account request denied' } } } }]);
+  } });
+  await popup.runScan('current');
+  assert.match(popup.node('#results').innerHTML, /接口未授权/);
+  assert.match(popup.node('#results').innerHTML, /Forbidden: account request denied/);
+  assert.doesNotMatch(popup.node('#results').innerHTML, /当前浏览器登录态无效或已过期/);
+  assert.equal(popup.node('#importBtn').disabled, true);
+  popup.controls.picks[0].checked = true;
+  popup.controls.picks[0].onchange();
+  assert.equal(popup.node('#importBtn').disabled, false);
 });

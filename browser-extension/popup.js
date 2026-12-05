@@ -91,10 +91,18 @@ function probeInPage(hubOrigin, limits = {}) {
     let timer;
     try {
       const request = (async () => {
-        const response = await fetch(path, { method: 'GET', headers, credentials: 'include', signal: controller.signal });
+        const response = await fetch(path, { method: 'GET', headers: { accept: 'application/json, text/plain, */*', ...headers }, credentials: 'include', cache: 'no-store', signal: controller.signal });
         const text = await response.text();
         try { return { status: response.status, data: JSON.parse(text) }; }
-        catch { return { status: response.status, data: null, error: `接口返回网页或非 JSON 内容（HTTP ${response.status}）` }; }
+        catch {
+          const isHtml = /text\/html/i.test(response.headers?.get?.('content-type') || '') || /^\s*<(?:!doctype|html|head|body|script)\b/i.test(text);
+          return {
+            status: response.status, data: null,
+            responseType: isHtml ? 'html' : 'text',
+            verificationRequired: isHtml && /acw_sc__v2|cdn_sec_tc|cf-chl-|challenge-platform|turnstile|just a moment/i.test(text),
+            error: `接口返回${isHtml ? '网页，无法据此确认登录状态' : '非 JSON 内容'}（HTTP ${response.status}）`
+          };
+        }
       })();
       const timeout = new Promise(resolve => {
         timer = setTimeout(() => {
@@ -149,19 +157,25 @@ function probeInPage(hubOrigin, limits = {}) {
     const candidates = candidatesFromStorage(storageEntries());
     const userId = candidates[0] || '';
     let self = await getJSON('/api/user/self', userId ? { 'new-api-user': userId } : {});
-    if (self.status === 200 && NUMERIC.test(String(self.data?.data?.id ?? ''))) {
+    const hasUser = result => result.status === 200 && result.data?.success !== false && result.data?.ok !== false
+      && result.data?.data && typeof result.data.data === 'object'
+      && ['id', 'quota', 'username'].some(key => result.data.data[key] !== undefined);
+    if (hasUser(self) && NUMERIC.test(String(self.data.data.id ?? ''))) {
       candidates.unshift(String(self.data.data.id));
-    } else if (self.status !== 200 && candidates.length > 1) {
+    } else if (!hasUser(self) && self.responseType !== 'html' && candidates.length > 1) {
       for (const candidate of candidates.slice(1)) {
+        if (Date.now() >= deadline) break;
         const retry = await getJSON('/api/user/self', { 'new-api-user': candidate });
-        if (retry.status === 200) { self = retry; candidates.unshift(candidate); break; }
+        self = retry;
+        if (hasUser(retry)) { candidates.unshift(candidate); break; }
+        if (retry.responseType === 'html') break;
       }
     }
     const checkin = await getJSON('/api/user/checkin');
     // 未识别面板时做通用发现：只读 GET，绝不 POST/PUT/PATCH。
     const looksPanel = status.status === 200 && status.data?.data && typeof status.data.data === 'object'
       && ['system_name', 'version', 'start_time', 'quota_per_unit'].some(key => key in status.data.data);
-    const looksUser = self.status === 200 && self.data?.data && typeof self.data.data === 'object';
+    const looksUser = hasUser(self);
     let discovery = null;
     if (!looksPanel && !looksUser) {
       discovery = await discoverInPage(getJSON);
@@ -228,8 +242,9 @@ let settings = { hubUrl: '', importToken: '' };
 
 function badge(site) {
   if (site.status === 'ok') return '<span class="badge ok">✅ 已登录</span>';
-  if (site.status === 'missing-user-id') return '<span class="badge warn">⚠️ 缺用户 ID</span>';
-  if (site.status === 'unauthenticated') return '<span class="badge bad">❌ 未登录</span>';
+  if (site.status === 'missing-user-id') return '<span class="badge warn">⚠️ 核对用户 ID</span>';
+  if (site.status === 'unauthenticated') return '<span class="badge bad">⚠️ 接口未授权</span>';
+  if (site.status === 'verification-required') return '<span class="badge warn">⚠️ 接口返回网页</span>';
   if (site.status === 'unknown-site') return '<span class="badge warn">⚠️ Unknown Site</span>';
   if (site.status === 'error') return '<span class="badge bad">⚠️ 探测失败</span>';
   return '<span class="badge mute">— 非支持站点</span>';
@@ -240,14 +255,14 @@ function renderResults() {
   $('#results').innerHTML = items.map((site, index) => `
     <div class="site" data-origin="${site.origin}">
       <div class="head">
-        ${site.importable ? `<input type="checkbox" class="pick" data-origin="${site.origin}" checked>` : ''}
+        ${site.importable || ['missing-user-id', 'unauthenticated'].includes(site.status) ? `<input type="checkbox" class="pick" data-origin="${site.origin}" ${site.importable ? 'checked' : ''}>` : ''}
         <span class="name">${escapeHtml(site.name)}</span>
         <span class="origin">${escapeHtml(site.origin.replace(/^https?:\/\//, ''))}</span>
         ${badge(site)}
       </div>
       <p class="desc">${escapeHtml(describeSite(site))}</p>
-      ${site.status === 'missing-user-id' ? `<div class="uid-row">用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.candidates?.[0] || '')}" placeholder="填数字 ID"></div>` : ''}
-      ${site.error && site.status !== 'missing-user-id' ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
+      ${['missing-user-id', 'unauthenticated'].includes(site.status) ? `<div class="uid-row">核对用户 ID：<input type="text" class="uid-input" data-origin="${site.origin}" value="${escapeHtml(site.userId || site.candidates?.[0] || '')}" placeholder="填当前账号的数字 ID"></div><p class="hint">可从目标站点 self 请求的 New-Api-User 核对；补填后由积分台验证，通过才保存。</p>` : ''}
+      ${site.error ? `<p class="desc error">${escapeHtml(site.error)}</p>` : ''}
     </div>`).join('') || '<p class="hint">还没有扫描结果。</p>';
   document.querySelectorAll('.uid-input').forEach(input => {
     input.oninput = () => {
@@ -258,12 +273,20 @@ function renderResults() {
       refreshImportButton();
     };
   });
-  document.querySelectorAll('.pick').forEach(box => { box.onchange = refreshImportButton; });
+  document.querySelectorAll('.pick').forEach(box => {
+    box.onchange = () => {
+      const site = scanResults.get(box.dataset.origin);
+      if (box.checked && site && ['missing-user-id', 'unauthenticated'].includes(site.status)) {
+        site.importable = /^\d{1,20}$/.test(site.userId || '');
+      }
+      refreshImportButton();
+    };
+  });
   refreshImportButton();
 }
 
 function selectedSites() {
-  return [...document.querySelectorAll('.pick:checked')].map(box => scanResults.get(box.dataset.origin)).filter(Boolean);
+  return [...document.querySelectorAll('.pick:checked')].map(box => scanResults.get(box.dataset.origin)).filter(site => site?.importable);
 }
 
 function refreshImportButton() {
