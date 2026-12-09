@@ -14,9 +14,9 @@ const fixture = {
   checkin: { status: 200, data: { success: true } }
 };
 
-function makeProbe(fetch, storage = {}, origin = fixture.origin) {
+function makeProbe(fetch, storage = {}, origin = fixture.origin, title = fixture.title) {
   return vm.runInNewContext(`${probeSource}\nprobeInPage;`, {
-    location: { origin }, document: { title: fixture.title },
+    location: { origin }, document: { title },
     localStorage: storage.localStorage || emptyStorage, sessionStorage: storage.sessionStorage || emptyStorage,
     fetch, navigator: { userAgent: 'FixtureBrowser/1.0' }, AbortController, Date, setTimeout, clearTimeout
   });
@@ -837,6 +837,93 @@ test('Sub2API storage markers route an unknown host without trusting cached acco
   assert.equal(detectSite(result).status, 'unauthenticated');
   assert.equal(result.authCredential, '');
   assert.ok(!JSON.stringify(result).includes(token));
+});
+
+test('Xingchi falls back to public Sub2API settings and imports with read-only native check-in detection', async () => {
+  const origin = 'https://xingchiapi.com';
+  const token = 'fixture-xingchi-login-token';
+  const requests = [];
+  const probe = makeProbe(async (path, options) => {
+    requests.push({ path, ...options });
+    if (path === '/api/status') return new Response('404 page not found', { status: 404 });
+    if (path === '/api/v1/settings/public') {
+      return response({ code: 0, data: { site_name: '星驰API公益站', version: '0.2.18', registration_enabled: true, server_timezone: 'Asia/Shanghai' } });
+    }
+    if (path === '/api/v1/auth/me') return response({ code: 0, data: { id: 77, balance: 12.25 } });
+    if (path === '/api/v1/user/checkin') return response({ code: 0, data: { enabled: true, claimed_today: false, amount: 300 } });
+    throw new Error(`Unexpected route ${path}`);
+  }, { localStorage: fixtureStorage([['auth_token', token], ['auth_user', '{"id":42}']]) }, origin, '仪表盘 - 星驰API公益站');
+  let payload;
+  const popup = await makePopup({
+    query(_filter, callback) { callback([{ id: 7, url: origin + '/dashboard' }]); },
+    inject(request, callback) { probe(...request.args).then(result => callback([{ result }])); },
+    fetch: async (url, options) => {
+      if (new URL(url).pathname === '/api/import/check') return { status: 200, json: async () => ({ exists: false }) };
+      assert.equal(new URL(url).pathname, '/api/import/account');
+      assert.equal(options.method, 'POST');
+      payload = JSON.parse(options.body);
+      return { status: 200, json: async () => ({ result: 'created', verification: { balance: '$12.25', checkinSupported: true } }) };
+    }
+  });
+
+  await popup.runScan('current');
+  const site = popup.getResults()[0];
+  assert.equal(site.name, '星驰API公益站');
+  assert.equal(site.status, 'ok');
+  assert.equal(site.panelType, 'sub2api');
+  assert.equal(site.userId, '77');
+  assert.equal(site.balance, '$12.25');
+  assert.equal(site.checkinSupported, true);
+  assert.equal(site.checkedToday, false);
+  assert.match(popup.node('#results').innerHTML, /可签到/);
+  assert.doesNotMatch(popup.node('#results').innerHTML, /探测失败|fixture-xingchi-login-token/);
+
+  await popup.importSelected();
+  const routes = ['/api/status', '/api/v1/settings/public', '/api/v1/auth/me', '/api/v1/user/checkin'];
+  assert.deepEqual(requests.map(request => request.path), [...routes, ...routes]);
+  assert.ok(requests.every(request => request.method === 'GET'));
+  for (const request of requests.filter(item => item.path === '/api/v1/settings/public')) {
+    assert.equal(request.credentials, 'omit');
+    assert.equal(request.headers.authorization, undefined);
+    assert.equal(request.headers['new-api-user'], undefined);
+  }
+  for (const request of requests.filter(item => ['/api/v1/auth/me', '/api/v1/user/checkin'].includes(item.path))) {
+    assert.equal(request.headers.authorization, `Bearer ${token}`);
+    assert.equal(request.headers['new-api-user'], undefined);
+    assert.equal(request.headers['X-User-UI-Request'], '1');
+  }
+  assert.equal(popup.calls.cookies, 0);
+  assert.equal(payload.adapterId, 'sub2api');
+  assert.equal(payload.baseUrl, origin);
+  assert.equal(payload.userId, '77');
+  assert.equal(payload.credential, token);
+  assert.equal(payload.browserCookie, '');
+  assert.equal(payload.checkinSupported, true);
+  assert.match(popup.node('#importStatus').textContent, /已加入.*余额/);
+});
+
+test('Sub2API fallback requires a successful public settings envelope and all protocol markers', async () => {
+  const settings = { site_name: 'Other panel', version: '1.0.0', registration_enabled: false, server_timezone: 'UTC' };
+  for (const publicSettings of [
+    response({ code: 0, data: settings }, 403),
+    response({ code: '0', data: settings }),
+    response({ code: 0, data: { ...settings, server_timezone: '' } }),
+    response({ code: 0, data: { ...settings, registration_enabled: 'false' } })
+  ]) {
+    const paths = [];
+    const probe = makeProbe(async path => {
+      paths.push(path);
+      if (path === '/api/status') return new Response('404 page not found', { status: 404 });
+      if (path === '/api/v1/settings/public') return publicSettings;
+      if (path === '/api/user/self') return response(fixture.self.data);
+      if (path === '/api/user/checkin') return response(fixture.checkin.data);
+      throw new Error(`Unexpected route ${path}`);
+    });
+    const result = await probe('https://hub.example');
+    assert.deepEqual(paths, ['/api/status', '/api/v1/settings/public', '/api/user/self', '/api/user/checkin']);
+    assert.equal(detectSite(result).panelType, 'newapi');
+    assert.equal(detectSite(result).importable, true);
+  }
 });
 
 test('Sub2API rejects failed business responses and refresh tokens without exporting either', async () => {

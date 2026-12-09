@@ -3,11 +3,21 @@
 const USER_PATH = '/api/v1/auth/me';
 const STATUS_PATH = '/api/v1/check-in/status';
 const CHECKIN_PATH = '/api/v1/check-in';
+const XINGCHI_ORIGIN = 'https://xingchiapi.com';
+const XINGCHI_CHECKIN_PATH = '/api/v1/user/checkin';
+const XINGCHI_ALREADY_CLAIMED = 'CHECKIN_ALREADY_CLAIMED';
 const SETTINGS_PATH = '/api/v1/settings/public';
+const USER_UI_HEADERS = { 'X-User-UI-Request': '1' };
 export const SUB2API_ACCESS_EXPIRED = 'SUB2API_ACCESS_EXPIRED';
+const unconfirmedCheckin = '签到请求已返回，但未确认今日签到成功；请在站点网页核对，未自动重试';
 const numericId = value => /^\d{1,20}$/.test(String(value ?? '')) ? String(value).replace(/^0+(?=\d)/, '') : '';
 const amount = value => (typeof value === 'number' || (typeof value === 'string' && value.trim())) && Number.isFinite(Number(value)) ? Number(value) : null;
 const object = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
+
+function usesXingchiCheckin(ctx) {
+  try { return new URL(ctx.baseUrl).href === `${XINGCHI_ORIGIN}/`; }
+  catch { return false; }
+}
 
 function safeMessage(ctx, value) {
   let message = String(value || '请求失败');
@@ -29,6 +39,9 @@ async function request(ctx, path, options = {}) {
     if (path === USER_PATH && response?.status === 401 && (body?.code === 'TOKEN_EXPIRED' || body?.reason === 'TOKEN_EXPIRED')) {
       error.code = SUB2API_ACCESS_EXPIRED;
     }
+    if (path === XINGCHI_CHECKIN_PATH && options.method === 'POST' && body?.reason === XINGCHI_ALREADY_CLAIMED) {
+      error.code = XINGCHI_ALREADY_CLAIMED;
+    }
     throw error;
   }
   return body.data;
@@ -42,7 +55,7 @@ function requireAuth(ctx, account) {
 
 async function readUser(ctx, account) {
   requireAuth(ctx, account);
-  const user = await request(ctx, USER_PATH, { headers: { 'X-User-UI-Request': '1' } });
+  const user = await request(ctx, USER_PATH, { headers: USER_UI_HEADERS });
   if (!numericId(user.id) || numericId(user.id) !== numericId(account.userId)) {
     throw new Error('登录账号与用户 ID 不一致，请重新扫描当前登录账号');
   }
@@ -50,13 +63,16 @@ async function readUser(ctx, account) {
   return user;
 }
 
-async function readStatus(ctx) {
-  const data = await request(ctx, STATUS_PATH);
-  if (typeof data.enabled !== 'boolean' || (data.enabled && typeof data.checked_in_today !== 'boolean')) {
+async function readStatus(ctx, xingchi = false) {
+  const data = xingchi ? await request(ctx, XINGCHI_CHECKIN_PATH, { headers: USER_UI_HEADERS }) : await request(ctx, STATUS_PATH);
+  const checkedToday = xingchi ? data.claimed_today : data.checked_in_today;
+  if (typeof data.enabled !== 'boolean' || (data.enabled && typeof checkedToday !== 'boolean')) {
     throw new Error('Sub2API 签到状态不完整，未执行签到');
   }
   return data;
 }
+
+const xingchiNeedsVerification = status => [status.turnstile_required, status.captcha_required, status.verification_required].includes(true);
 
 function balanceResult(user, status = {}) {
   const paid = amount(status.balance) ?? amount(user.balance);
@@ -65,6 +81,27 @@ function balanceResult(user, status = {}) {
     balance: free === null ? `$${paid.toFixed(2)}` : `免费 $${free.toFixed(2)} · 付费 $${paid.toFixed(2)}`,
     rawBalance: paid + (free ?? 0), quotaPerUnit: 1
   };
+}
+
+async function claimXingchiCheckin(ctx, account, user) {
+  let data;
+  try {
+    // The dashboard sends a POST with no request body.
+    data = await request(ctx, XINGCHI_CHECKIN_PATH, { method: 'POST', headers: USER_UI_HEADERS });
+  } catch (error) {
+    if (error.code === XINGCHI_ALREADY_CLAIMED) {
+      const current = await readStatus(ctx, true).catch(() => null);
+      if (current?.claimed_today === true) {
+        return { ...balanceResult(user), checkin: { status: 'already', message: '今日已签到' } };
+      }
+    }
+    throw error;
+  }
+  if (data.status?.claimed_today !== true) throw new Error(unconfirmedCheckin);
+  const reward = amount(data.amount);
+  const message = reward === null ? '今日签到成功' : `签到成功，额度 +${reward}`;
+  const refreshedUser = await readUser(ctx, account).catch(() => user);
+  return { ...balanceResult(refreshedUser), checkin: { status: 'ok', message } };
 }
 
 const adapter = {
@@ -87,37 +124,43 @@ const adapter = {
   async getUser(ctx) { return readUser(ctx, { userId: ctx.userId }); },
 
   async getCheckinStatus(ctx) {
-    const data = await readStatus(ctx);
+    const xingchi = usesXingchiCheckin(ctx);
+    const data = await readStatus(ctx, xingchi);
     return {
       supported: data.enabled,
-      checkedToday: data.enabled ? data.checked_in_today : null,
-      turnstileRequired: typeof data.turnstile_required === 'boolean' ? data.turnstile_required : null,
-      evidence: 'Sub2API read-only check-in status', data
+      checkedToday: data.enabled ? (xingchi ? data.claimed_today : data.checked_in_today) : null,
+      turnstileRequired: xingchi && xingchiNeedsVerification(data) ? true
+        : typeof data.turnstile_required === 'boolean' ? data.turnstile_required : null,
+      evidence: xingchi ? 'Xingchi dashboard check-in status' : 'Sub2API read-only check-in status', data
     };
   },
 
   async getBalance(ctx, account) {
     const user = await readUser(ctx, account);
     // Some forks put the free balance only in their optional check-in status.
-    const status = amount(user.free_balance) === null ? await readStatus(ctx).catch(() => ({})) : {};
+    const status = !usesXingchiCheckin(ctx) && amount(user.free_balance) === null ? await readStatus(ctx).catch(() => ({})) : {};
     return balanceResult(user, status);
   },
 
   async run(ctx, account, action) {
     if (action !== 'checkin') return this.getBalance(ctx, account);
     const user = await readUser(ctx, account);
-    const status = await readStatus(ctx);
+    const xingchi = usesXingchiCheckin(ctx);
+    const status = await readStatus(ctx, xingchi);
     if (!status.enabled) throw new Error('该 Sub2API 站点未启用签到');
-    if (status.checked_in_today) return { ...balanceResult(user, status), checkin: { status: 'already', message: '今日已签到' } };
-    if (status.turnstile_required !== false) {
+    const checkedToday = xingchi ? status.claimed_today : status.checked_in_today;
+    if (checkedToday) return { ...balanceResult(user, xingchi ? undefined : status), checkin: { status: 'already', message: '今日已签到' } };
+    if (xingchi && xingchiNeedsVerification(status)) throw new Error('签到需要人机验证，请在站点网页完成');
+    if (!xingchi && status.turnstile_required !== false) {
       throw new Error(status.turnstile_required ? '签到需要 Turnstile 人机验证，请在站点网页完成' : '签到验证要求尚未确认，未发送签到请求');
     }
     if (ctx.dryRun) throw new Error('dry-run：已拦截 Sub2API 签到请求');
+    if (xingchi) return claimXingchiCheckin(ctx, account, user);
     const data = await request(ctx, CHECKIN_PATH, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: { turnstile_token: '' }
     });
     if (data.checked_in_today !== true && data.already_checked_in !== true) {
-      throw new Error('签到请求已返回，但未确认今日签到成功；请在站点网页核对，未自动重试');
+      throw new Error(unconfirmedCheckin);
     }
     const already = data.already_checked_in === true;
     const reward = amount(data.reward_amount);

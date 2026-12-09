@@ -167,3 +167,85 @@ test('Sub2API capability detection is read-only and distinguishes disabled from 
   setup(() => envelope({}));
   await assert.rejects(adapter.getCheckinStatus(ctx));
 });
+
+const xingchi = { baseUrl: 'https://xingchiapi.com/' };
+const xingchiPath = '/api/v1/user/checkin';
+const xingchiStatus = { enabled: true, claimed_today: false, amount: 300, total_count: 2, total_amount: 600 };
+
+test('Xingchi discovers the dashboard check-in status only on its exact HTTPS root', async () => {
+  const calls = setup(call => call.path === xingchiPath ? envelope(xingchiStatus) : null);
+  for (const baseUrl of [xingchi.baseUrl, 'https://www.xingchiapi.com', 'https://xingchiapi.com.example.com', 'https://xingchiapi.com/other']) {
+    const context = createAdapterContext({ ...account(), baseUrl }, { dryRun: true });
+    const result = await adapter.getCheckinStatus(context);
+    assert.equal(result.supported, true);
+    assert.equal(result.checkedToday, false);
+  }
+  assert.deepEqual(calls.map(call => call.path), [xingchiPath, ...Array(3).fill('/api/v1/check-in/status')]);
+  assert.ok(calls.every(call => call.method === 'GET'));
+  assert.equal(calls[0].headers.get('authorization'), `Bearer ${credential}`);
+  assert.equal(calls[0].headers.get('x-user-ui-request'), '1');
+});
+
+test('Xingchi verifies identity, posts once without a body, and keeps quota rewards separate from USD balance', async () => {
+  let claimed = false;
+  const calls = setup(call => {
+    if (call.path === '/api/v1/auth/me') return envelope({ id: 42, balance: claimed ? 42.50 : 35.35 });
+    if (call.path === xingchiPath && call.method === 'GET') return envelope(xingchiStatus);
+    if (call.path === xingchiPath && call.method === 'POST') {
+      claimed = true;
+      return envelope({ status: { ...xingchiStatus, claimed_today: true }, amount: 300 });
+    }
+  });
+  const result = await run('checkin', xingchi);
+  assert.deepEqual(calls.map(call => [call.method, call.path]), [['GET', '/api/v1/auth/me'], ['GET', xingchiPath], ['POST', xingchiPath], ['GET', '/api/v1/auth/me']]);
+  assert.ok(calls.every(call => call.headers.get('authorization') === `Bearer ${credential}`
+    && call.headers.get('x-user-ui-request') === '1' && !call.headers.has('cookie') && call.redirect === 'manual'));
+  assert.equal(calls[2].body, null);
+  assert.deepEqual(result, { balance: '$42.50', rawBalance: 42.50, quotaPerUnit: 1, checkin: { status: 'ok', message: '签到成功，额度 +300' } });
+});
+
+test('Xingchi retains its verified balance and confirmed claim when the balance refresh mismatches the account', async () => {
+  let userReads = 0;
+  const calls = setup(call => {
+    if (call.path === '/api/v1/auth/me') return envelope(++userReads === 1 ? { id: 42, balance: 35.35 } : { id: 84, balance: 999 });
+    if (call.path === xingchiPath) return envelope(call.method === 'GET' ? xingchiStatus : { status: { ...xingchiStatus, claimed_today: true }, amount: 300 });
+  });
+  const result = await run('checkin', xingchi);
+  assert.equal(result.lastError, undefined);
+  assert.equal(result.checkin.status, 'ok');
+  assert.equal(result.balance, '$35.35');
+  assert.deepEqual(calls.map(call => call.method), ['GET', 'GET', 'POST', 'GET']);
+});
+
+test('Xingchi writes only after a matching identity and an enabled, unchecked status without an explicit challenge', async () => {
+  const wrongUser = setup(() => envelope({ ...user, id: 41 }));
+  await assert.rejects(run('checkin', xingchi), /用户 ID 不一致/);
+  assert.deepEqual(wrongUser.map(call => call.path), ['/api/v1/auth/me']);
+  for (const data of [{ enabled: false }, { ...xingchiStatus, claimed_today: 'false' }, { ...xingchiStatus, captcha_required: true }]) {
+    const calls = setup(call => call.path === xingchiPath ? envelope(data) : null);
+    await assert.rejects(run('checkin', xingchi));
+    assert.ok(calls.every(call => call.method === 'GET'));
+  }
+  const dryRun = setup(call => call.path === xingchiPath ? envelope(xingchiStatus) : null);
+  await assert.rejects(run('checkin', xingchi, { dryRun: true }), /dry-run/);
+  assert.ok(dryRun.every(call => call.method === 'GET'));
+  const claimed = setup(call => call.path === xingchiPath ? envelope({ ...xingchiStatus, claimed_today: true }) : null);
+  assert.equal((await run('checkin', xingchi)).checkin.status, 'already');
+  assert.ok(claimed.every(call => call.method === 'GET'));
+});
+
+test('Xingchi confirms the already-claimed race with a GET and never retries an unconfirmed POST', async () => {
+  let claimed = false;
+  const raceCalls = setup(call => {
+    if (call.path === xingchiPath && call.method === 'GET') return envelope({ ...xingchiStatus, claimed_today: claimed });
+    if (call.path === xingchiPath && call.method === 'POST') {
+      claimed = true;
+      return Response.json({ code: 409, reason: 'CHECKIN_ALREADY_CLAIMED', message: 'Already claimed' }, { status: 409 });
+    }
+  });
+  assert.equal((await run('checkin', xingchi)).checkin.status, 'already');
+  assert.deepEqual(raceCalls.map(call => call.method), ['GET', 'GET', 'POST', 'GET']);
+  const uncertain = setup(call => call.path === xingchiPath ? envelope(call.method === 'GET' ? xingchiStatus : { amount: 300 }) : null);
+  await assert.rejects(run('checkin', xingchi), /未确认今日签到成功/);
+  assert.deepEqual(uncertain.map(call => call.method), ['GET', 'GET', 'POST']);
+});

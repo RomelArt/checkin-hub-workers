@@ -12,6 +12,7 @@ const users = [
   { id: '401', username: 'fixture-linxi-first', token: 'fixture-sub2api-first-access-token', balance: 1.25, free_balance: 12.5 },
   { id: '402', username: 'fixture-linxi-second', token: 'fixture-sub2api-second-access-token', balance: 10.5, free_balance: 4 }
 ];
+const xingchi = { origin: 'https://xingchiapi.com', id: '403', token: 'fixture-sub2api-xingchi-access-token', balance: 18.25 };
 const linxiLogin = { email: `${users[0].username}@example.test`, password: 'fixture-linxi-login-password' };
 const linxiPairs = [
   { access: 'fixture-linxi-session-initial-access', refresh: 'fixture-linxi-session-initial-refresh', lifetime: 1 },
@@ -24,6 +25,7 @@ const returnedIds = new Map(users.map(user => [user.id, Number(user.id)]));
 const requests = [];
 let ambiguousPost = false;
 let currentLinxiPair = 0;
+let xingchiClaimed = false;
 let checks = 0;
 function check(value, message) { assert.ok(value, message); checks++; console.log(`PASS ${message}`); }
 const success = data => Response.json({ code: 0, message: 'success', data });
@@ -56,6 +58,22 @@ const options = convertV4MiniflareOptions({
     const user = tokens.get(accessToken);
     const observation = { host: url.hostname, path: url.pathname, method: request.method, identity: user?.id || null, hasCookie: request.headers.has('cookie'), newApiUser: request.headers.get('new-api-user'), accessPair: linxiPairs.findIndex(pair => pair.access === accessToken), body: undefined };
     requests.push(observation);
+    if (url.origin === xingchi.origin) {
+      if (accessToken !== xingchi.token || observation.hasCookie || observation.newApiUser || request.headers.get('x-user-ui-request') !== '1') {
+        return Response.json({ code: 'UNAUTHORIZED' }, { status: 401 });
+      }
+      observation.identity = xingchi.id;
+      if (url.pathname === '/api/v1/auth/me' && request.method === 'GET') return success({ id: Number(xingchi.id), balance: xingchi.balance });
+      if (url.pathname === '/api/v1/user/checkin') {
+        const checkinStatus = () => ({ enabled: true, claimed_today: xingchiClaimed, amount: 300, total_count: xingchiClaimed ? 1 : 0, total_amount: xingchiClaimed ? 300 : 0 });
+        if (request.method === 'GET') return success(checkinStatus());
+        if (request.method === 'POST' && (await request.text()) === '' && !xingchiClaimed) {
+          xingchiClaimed = true;
+          return success({ status: checkinStatus(), amount: 300 });
+        }
+      }
+      return new Response('404 page not found', { status: 404 });
+    }
     if (url.origin !== origin) return Response.json({ code: 'FIXTURE_UNKNOWN_ORIGIN' }, { status: 502 });
     if (url.pathname === '/api/v1/settings/public' && request.method === 'GET') return success({ site_name: '林夕 Sub2API fixture', registration_enabled: true, turnstile_enabled: false });
     if (url.pathname === '/api/v1/auth/login' && request.method === 'POST') {
@@ -95,9 +113,16 @@ const options = convertV4MiniflareOptions({
   },
   serviceBindings: { ASSETS: async () => new Response('fixture asset') }
 });
+options.workers.push(convertV4MiniflareOptions({
+  name: 'sub2api-scheduler-driver',
+  modules: true,
+  compatibilityDate: '2026-12-05',
+  script: `export default { async fetch(request, env) { return Response.json(await env.HUB.getByName('main').tick(Number(new URL(request.url).searchParams.get('time')))); } };`,
+  durableObjects: { HUB: { className: 'CheckinHub', scriptName: workerName } }
+}).workers[0]);
 const mf = new Miniflare(options);
 let hubCookie = '';
-const fixtureSecrets = [linxiLogin.password, ...users.map(user => user.token), ...linxiPairs.flatMap(pair => [pair.access, pair.refresh])];
+const fixtureSecrets = [linxiLogin.password, xingchi.token, ...users.map(user => user.token), ...linxiPairs.flatMap(pair => [pair.access, pair.refresh])];
 function noCredentials(value) {
   const encoded = JSON.stringify(value);
   return fixtureSecrets.every(secret => !encoded.includes(secret));
@@ -235,6 +260,25 @@ try {
   const clearedAccount = clearedState.accounts.find(account => account.id === imported[0].id);
   check(cleared.linxiSessionConfigured === false && cleared.hasCredential === false && !clearedAccount.linxiSession && !clearedAccount.credential && requests.length === beforeClear, 'clearing 林夕 removes the Hub session and access without an upstream logout');
   check(clearedState.accounts.find(account => account.id === otherSaved.id).credential === otherSaved.credential && noCredentials(clearedState), 'clearing 林夕 leaves the other account intact and no fixture credentials in plaintext');
+  const beforeXingchi = requests.length;
+  const xingchiResponse = await importRequest({ ...payload(xingchi), baseUrl: xingchi.origin, name: '星驰 fixture' });
+  const xingchiImport = await xingchiResponse.json();
+  check(xingchiResponse.ok && xingchiImport.result === 'created' && xingchiImport.verification.checkinSupported === true
+    && xingchiImport.verification.balance === '$18.25' && xingchiImport.autoTagged && noCredentials(xingchiImport), 'Xingchi import confirms identity, balance, and automatic check-in capability');
+  check(requests.slice(beforeXingchi).map(call => `${call.method} ${call.path}`).join('|')
+    === 'GET /api/v1/auth/me|GET /api/v1/user/checkin', 'Xingchi import probes only the dashboard endpoints and performs no writes');
+  for (const account of imported) await json(`/api/accounts/${account.id}/tags`, 'POST', { tags: [] });
+  const driver = await mf.getWorker('sub2api-scheduler-driver');
+  const tick = await driver.fetch(`https://driver.test/?time=${Date.UTC(2026, 11, 6, 0)}`);
+  check(tick.ok && (await tick.json()).pending === 3, 'automatically tagged Xingchi is queued for balance polling and daily check-in');
+  const deadline = Date.now() + 12000;
+  while (!xingchiClaimed && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 200));
+  const xingchiId = xingchiImport.account.id;
+  const checked = await json(`/api/accounts/${xingchiId}/checkin`, 'POST');
+  const xingchiCalls = requests.slice(beforeXingchi);
+  check(xingchiClaimed && checked.lastCheckinStatus === 'already' && checked.balance === '$18.25'
+    && xingchiCalls.filter(call => call.method === 'POST' && call.path === '/api/v1/user/checkin').length === 1
+    && xingchiCalls.every(call => call.identity === xingchi.id), 'the scheduled Xingchi claim uses a single POST and another check-in observes the existing claim');
   check(requests.every(call => !call.newApiUser && !call.hasCookie && call.path.startsWith('/api/v1/')), 'Sub2API never sends New API headers, cookies or legacy routes');
   check(noCredentials(await json('/api/dashboard')) && noCredentials(await json('/api/logs')), 'dashboard and logs remain free of all Sub2API credentials');
   console.log(`Sub2API Workers checks passed: ${checks}`);

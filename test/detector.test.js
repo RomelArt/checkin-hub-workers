@@ -241,6 +241,11 @@ test('Sub2API treats CAPTCHA and disabled check-in as distinct from an available
   assert.match(describeSite(disabled), /不可签到/);
   const denied = detectSite({ ...probe, checkin: { status: 401, data: { code: 'UNAUTHORIZED', data: { enabled: true } } } });
   assert.equal(denied.checkinSupported, null);
+  const absent = detectSite({ ...probe, checkin: { status: 404, data: null, responseType: 'text' } });
+  assert.equal(absent.checkinSupported, null);
+  assert.equal(absent.importable, true);
+  const gated = detectSite({ ...probe, checkin: { status: 404, data: null, responseType: 'html', verificationRequired: true } });
+  assert.equal(gated.checkinSupported, null);
 });
 
 test('Sub2API never imports cached, malformed, or business-rejected identity and balances', () => {
@@ -249,4 +254,14 @@ test('Sub2API never imports cached, malformed, or business-rejected identity and
     assert.equal(site.importable, false);
     assert.equal(site.loggedIn, false);
   }
+});
+
+test('Xingchi reads the native claimed_today flag and rejects incomplete capability evidence', () => {
+  const probe = { origin: 'https://xingchiapi.com', protocol: 'sub2api', self: { status: 200, data: { code: 0, data: { id: 42, balance: 2 } } } };
+  const nativeStatus = data => ({ ...probe, checkin: { status: 200, data: { code: 0, data } } });
+  const checked = detectSite(nativeStatus({ enabled: true, claimed_today: true }));
+  assert.equal(checked.checkinSupported, true);
+  assert.match(describeSite(checked), /今日已签到/);
+  assert.equal(detectSite(nativeStatus({ enabled: true, checked_in_today: true })).checkinSupported, null);
+  assert.equal(detectSite(nativeStatus({ enabled: false })).checkinSupported, false);
 });

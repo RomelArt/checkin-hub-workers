@@ -111,8 +111,11 @@ function detectSub2api(probe, result) {
   result.balance = isAmount(freeBalance)
     ? `免费 $${Number(freeBalance).toFixed(2)} · 付费 $${Number(user.balance).toFixed(2)}`
     : `$${Number(user.balance).toFixed(2)}`;
-  result.checkinSupported = typeof checkin?.enabled === 'boolean' ? checkin.enabled : null;
-  result.checkedToday = typeof checkin?.checked_in_today === 'boolean' ? checkin.checked_in_today : null;
+  const xingchi = probe.origin === 'https://xingchiapi.com';
+  const checkedToday = xingchi ? checkin?.claimed_today : checkin?.checked_in_today;
+  if (checkin?.enabled === false) result.checkinSupported = false;
+  else if (checkin?.enabled === true && (!xingchi || typeof checkedToday === 'boolean')) result.checkinSupported = true;
+  result.checkedToday = typeof checkedToday === 'boolean' ? checkedToday : null;
   result.checkinNeedsVerification = checkin?.turnstile_required === true;
   return result;
 }

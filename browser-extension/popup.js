@@ -111,7 +111,7 @@ function probeInPage(hubOrigin, limits = {}) {
     }
     return found.slice(0, 3);
   };
-  const getJSON = async (path, headers = {}) => {
+  const getJSON = async (path, headers = {}, credentials = 'include') => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       timedOut = true;
@@ -121,7 +121,7 @@ function probeInPage(hubOrigin, limits = {}) {
     let timer;
     try {
       const request = (async () => {
-        const response = await fetch(path, { method: 'GET', headers: { accept: 'application/json, text/plain, */*', ...headers }, credentials: 'include', redirect: 'error', cache: 'no-store', signal: controller.signal });
+        const response = await fetch(path, { method: 'GET', headers: { accept: 'application/json, text/plain, */*', ...headers }, credentials, redirect: 'error', cache: 'no-store', signal: controller.signal });
         const text = await response.text();
         try { return { status: response.status, data: JSON.parse(text) }; }
         catch {
@@ -190,9 +190,18 @@ function probeInPage(hubOrigin, limits = {}) {
     // Sub2API uses a different API namespace and Bearer login protocol. Route
     // known pages before any New API requests can consume the scan deadline.
     const storageKeys = new Set([...(entries.localStorage || []), ...(entries.sessionStorage || [])].map(([key]) => key));
-    const sub2api = location.origin === 'https://k40.shengqainbang.cn'
+    const knownSub2api = location.origin === 'https://k40.shengqainbang.cn'
       || (storageKeys.has('sub2api_locale') && storageKeys.has('auth_user'))
       || /\bSub2API\b/i.test(String(document.title || ''));
+    const status = knownSub2api ? null : await getJSON('/api/status');
+    // Forks may remove the title and storage markers. Check the public Sub2API
+    // schema before trying authenticated requests against New API routes.
+    const publicSettings = status?.status === 404 ? await getJSON('/api/v1/settings/public', {}, 'omit') : null;
+    const settings = publicSettings?.status === 200 && publicSettings.data?.code === 0 ? publicSettings.data.data : null;
+    const verifiedSub2api = typeof settings?.site_name === 'string' && settings.site_name.trim() !== ''
+      && typeof settings.version === 'string' && settings.version.trim() !== ''
+      && typeof settings.registration_enabled === 'boolean'
+      && typeof settings.server_timezone === 'string' && settings.server_timezone.trim() !== '';
     const secrets = [manualAuthorization, ...tokens].filter(Boolean);
     const sanitize = value => {
       if (typeof value === 'string') return secrets.reduce((text, token) => text.split(token).join('[已隐藏]'), value);
@@ -200,7 +209,7 @@ function probeInPage(hubOrigin, limits = {}) {
       if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, sanitize(item)]));
       return value;
     };
-    if (sub2api) {
+    if (knownSub2api || verifiedSub2api) {
       const loginTokens = tokensFromStorage({
         localStorage: entries.localStorage.filter(([key]) => key === 'auth_token'),
         sessionStorage: entries.sessionStorage.filter(([key]) => key === 'auth_token')
@@ -220,16 +229,18 @@ function probeInPage(hubOrigin, limits = {}) {
         if (self.responseType === 'html') break;
       }
       const verifiedId = hasUser(self) ? String(self.data.data.id) : '';
-      const checkin = verifiedId ? await getJSON('/api/v1/check-in/status', { authorization: `Bearer ${authCredential}` }) : null;
+      const xingchi = location.origin === 'https://xingchiapi.com';
+      const checkinPath = xingchi ? '/api/v1/user/checkin' : '/api/v1/check-in/status';
+      const checkinHeaders = { authorization: `Bearer ${authCredential}`, ...(xingchi ? { 'X-User-UI-Request': '1' } : {}) };
+      const checkin = verifiedId ? await getJSON(checkinPath, checkinHeaders) : null;
       return {
-        origin: location.origin, title: String(document.title || '').slice(0, 80), protocol: 'sub2api',
+        origin: location.origin, title: sanitize(verifiedSub2api ? settings.site_name.trim() : String(document.title || '')).slice(0, 80), protocol: 'sub2api',
         browserUserAgent: typeof navigator === 'undefined' ? '' : String(navigator.userAgent || '').slice(0, 1024),
         status: null, self: sanitize(self), checkin: sanitize(checkin), authType: 'bearer', authCredential, authDiagnostics,
         userId: verifiedId || candidates[0] || '', candidates: verifiedId ? [verifiedId] : candidates,
         discovery: null, timedOut, errors: sanitize(probeErrors.slice(0, 8))
       };
     }
-    const status = await getJSON('/api/status');
     authDiagnostics.storedTokens = tokens.length;
     let self;
     let authType = 'cookie';
@@ -490,7 +501,10 @@ async function importSelected() {
       if (response.status !== 200) throw new Error(response.data.error || `导入失败 HTTP ${response.status}`);
       const label = response.data.result === 'created' ? '已加入' : '已更新登录态';
       const balance = response.data.verification?.balance ? `，余额 ${response.data.verification.balance}` : '';
-      const nextStep = site.checkinMode === 'login' ? '；请在积分台编辑该账号，配置用户名和密码以启用每日登录奖励。' : site.panelType === 'sub2api' ? '；登录令牌过期后，请重新登录网站并再次导入。' : '';
+      const checkinSupported = response.data.verification?.checkinSupported ?? site.checkinSupported;
+      const nextStep = site.checkinMode === 'login' ? '；请在积分台编辑该账号，配置用户名和密码以启用每日登录奖励。'
+        : site.panelType === 'sub2api' ? `${checkinSupported === false ? '；仅同步余额，签到接口不可用' : ''}；登录令牌过期后，请重新登录网站并再次导入。`
+        : '';
       $('#importStatus').textContent = `${site.name}（账号 ID ${site.userId}）${label}${balance}${nextStep}`;
       site.imported = true;
       scanResults.delete(origin);
