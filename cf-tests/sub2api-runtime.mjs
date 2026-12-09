@@ -12,15 +12,30 @@ const users = [
   { id: '401', username: 'fixture-linxi-first', token: 'fixture-sub2api-first-access-token', balance: 1.25, free_balance: 12.5 },
   { id: '402', username: 'fixture-linxi-second', token: 'fixture-sub2api-second-access-token', balance: 10.5, free_balance: 4 }
 ];
+const linxiLogin = { email: `${users[0].username}@example.test`, password: 'fixture-linxi-login-password' };
+const linxiPairs = [
+  { access: 'fixture-linxi-session-initial-access', refresh: 'fixture-linxi-session-initial-refresh', lifetime: 1 },
+  { access: 'fixture-linxi-session-renewed-access', refresh: 'fixture-linxi-session-renewed-refresh', lifetime: 3600 },
+  { access: 'fixture-linxi-session-final-access', refresh: 'fixture-linxi-session-final-refresh', lifetime: 3600 }
+];
 const tokens = new Map(users.map(user => [user.token, user]));
 const states = new Map(users.map((user, index) => [user.id, { enabled: true, checked_in_today: index === 1, turnstile_required: false }]));
 const returnedIds = new Map(users.map(user => [user.id, Number(user.id)]));
 const requests = [];
 let ambiguousPost = false;
+let currentLinxiPair = 0;
 let checks = 0;
 function check(value, message) { assert.ok(value, message); checks++; console.log(`PASS ${message}`); }
 const success = data => Response.json({ code: 0, message: 'success', data });
 const statusFor = user => ({ ...states.get(user.id), check_in_date: '2026-12-05', balance: user.balance, free_balance: user.free_balance });
+function issueLinxiPair(includeUser = false) {
+  const { access, refresh, lifetime } = linxiPairs[currentLinxiPair];
+  tokens.set(access, users[0]);
+  return success({
+    access_token: access, refresh_token: refresh, expires_in: lifetime, token_type: 'Bearer',
+    ...(includeUser ? { user: { id: Number(users[0].id) } } : {})
+  });
+}
 const options = convertV4MiniflareOptions({
   unsafeInspectDurableObjects: true,
   name: workerName,
@@ -37,11 +52,30 @@ const options = convertV4MiniflareOptions({
       const name = url.searchParams.get('name');
       return Response.json({ Status: 0, Question: [{ name, type: ipv6 ? 28 : 1 }], Answer: ipv6 ? [] : [{ name, type: 1, TTL: 300, data: '93.184.216.34' }] });
     }
-    const user = tokens.get((request.headers.get('authorization') || '').replace(/^Bearer /, ''));
-    const observation = { host: url.hostname, path: url.pathname, method: request.method, identity: user?.id || null, hasCookie: request.headers.has('cookie'), newApiUser: request.headers.get('new-api-user'), body: undefined };
+    const accessToken = (request.headers.get('authorization') || '').replace(/^Bearer /, '');
+    const user = tokens.get(accessToken);
+    const observation = { host: url.hostname, path: url.pathname, method: request.method, identity: user?.id || null, hasCookie: request.headers.has('cookie'), newApiUser: request.headers.get('new-api-user'), accessPair: linxiPairs.findIndex(pair => pair.access === accessToken), body: undefined };
     requests.push(observation);
     if (url.origin !== origin) return Response.json({ code: 'FIXTURE_UNKNOWN_ORIGIN' }, { status: 502 });
     if (url.pathname === '/api/v1/settings/public' && request.method === 'GET') return success({ site_name: '林夕 Sub2API fixture', registration_enabled: true, turnstile_enabled: false });
+    if (url.pathname === '/api/v1/auth/login' && request.method === 'POST') {
+      const body = await request.json();
+      if (accessToken || body.email !== linxiLogin.email || body.password !== linxiLogin.password || Object.keys(body).length !== 2) {
+        return Response.json({ code: 'INVALID_LOGIN', message: 'Fixture rejected the ordinary email/password login' }, { status: 401 });
+      }
+      currentLinxiPair = 0;
+      return issueLinxiPair(true);
+    }
+    if (url.pathname === '/api/v1/auth/refresh' && request.method === 'POST') {
+      const body = await request.json();
+      observation.refreshPair = linxiPairs.findIndex(pair => pair.refresh === body.refresh_token);
+      if (accessToken || observation.refreshPair !== currentLinxiPair || currentLinxiPair >= linxiPairs.length - 1 || Object.keys(body).length !== 1) {
+        return Response.json({ code: 'INVALID_REFRESH_TOKEN', message: 'Fixture accepts only the current refresh token' }, { status: 401 });
+      }
+      tokens.delete(linxiPairs[currentLinxiPair].access);
+      currentLinxiPair++;
+      return issueLinxiPair();
+    }
     if (!user || observation.hasCookie || observation.newApiUser) return Response.json({ code: 'UNAUTHORIZED', message: 'Fixture requires only a valid Bearer access token' }, { status: 401 });
     if (url.pathname === '/api/v1/auth/me' && request.method === 'GET') {
       // The second user exercises the fork's check-in-status balance fallback.
@@ -63,7 +97,12 @@ const options = convertV4MiniflareOptions({
 });
 const mf = new Miniflare(options);
 let hubCookie = '';
-const noCredentials = value => users.every(user => !JSON.stringify(value).includes(user.token));
+const fixtureSecrets = [linxiLogin.password, ...users.map(user => user.token), ...linxiPairs.flatMap(pair => [pair.access, pair.refresh])];
+function noCredentials(value) {
+  const encoded = JSON.stringify(value);
+  return fixtureSecrets.every(secret => !encoded.includes(secret));
+}
+const encrypted = value => /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value);
 const request = (pathname, method = 'GET', body) => mf.dispatchFetch(`https://hub.example${pathname}`, {
   method, headers: { ...(hubCookie ? { cookie: hubCookie } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
   ...(body === undefined ? {} : { body: JSON.stringify(body) })
@@ -71,7 +110,7 @@ const request = (pathname, method = 'GET', body) => mf.dispatchFetch(`https://hu
 async function json(pathname, method = 'GET', body) {
   const response = await request(pathname, method, body);
   const value = await response.json();
-  assert.ok(noCredentials(value), `${pathname} must mask fixture access tokens`);
+  assert.ok(noCredentials(value), `${pathname} must mask fixture credentials`);
   assert.ok(response.ok, `${pathname}: HTTP ${response.status}`);
   return value;
 }
@@ -97,7 +136,7 @@ try {
   const stored = async () => JSON.parse((await raw.exec('SELECT value FROM hub_state ORDER BY id')).map(row => row.value).join(''));
   const initial = await stored();
   check(imported[0].id !== imported[1].id && initial.accounts.length === 2, 'same-site Sub2API users remain separate accounts');
-  check(noCredentials(initial) && initial.accounts.every(account => /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(account.credential)), 'each Sub2API access token is encrypted in SQLite');
+  check(noCredentials(initial) && initial.accounts.every(account => encrypted(account.credential)), 'each Sub2API access token is encrypted in SQLite');
   check(initial.accounts.every(account => account.panelType === 'sub2api' && account.adapterId === 'sub2api' && account.authType === 'bearer'), 'Sub2API identity and protocol survive import normalization');
   check(initial.accounts.every(account => account.balanceRaw === users.find(user => user.id === account.userId).balance + users.find(user => user.id === account.userId).free_balance && account.quotaPerUnit === 1), 'both balance pools persist in dollar units without New API quota conversion');
   const beforeMismatch = requests.length;
@@ -145,8 +184,59 @@ try {
   const beforeExpired = requests.length;
   const expired = await json(`/api/accounts/${imported[0].id}/poll`, 'POST');
   check(expired.lastStatus === 'error' && requests.slice(beforeExpired).every(call => call.method === 'GET'), 'expired Bearer credentials surface as an error without attempting credential refresh');
+
+  const sessionRoute = `/api/accounts/${imported[0].id}/linxi-session`;
+  const otherSessionRoute = `/api/accounts/${imported[1].id}/linxi-session`;
+  const beforeMismatchSession = requests.length;
+  const mismatchedSession = await request(otherSessionRoute, 'POST', linxiLogin);
+  check(mismatchedSession.status === 400 && noCredentials(await mismatchedSession.json()) && !requests.slice(beforeMismatchSession).some(call => call.path === '/api/v1/check-in' && call.method === 'POST'), '林夕 login for a different user is rejected without exposing credentials or signing in');
+  const otherSaved = (await stored()).accounts.find(account => account.id === imported[1].id);
+  check(!otherSaved.linxiSession && otherSaved.credential === initial.accounts.find(account => account.id === otherSaved.id).credential, 'the mismatched login leaves the other account unchanged');
+
+  const beforeSetup = requests.length;
+  const configured = await json(sessionRoute, 'POST', linxiLogin);
+  const setupCalls = requests.slice(beforeSetup);
+  const setupWrites = setupCalls.filter(call => call.method === 'POST');
+  check(configured.linxiSessionAvailable === true && configured.linxiSessionConfigured === true && !('credential' in configured) && !('linxiSession' in configured), '林夕 session setup responds with readiness and masks its session data');
+  check(setupWrites.length === 1 && setupWrites[0].path === '/api/v1/auth/login' && setupCalls.some(call => call.path === '/api/v1/auth/me' && call.method === 'GET' && call.identity === users[0].id && call.accessPair === 0), '林夕 session setup logs in once and verifies the new identity without checking in or refreshing');
+  const seeded = await stored();
+  const seedAccount = seeded.accounts.find(account => account.id === imported[0].id);
+  check(encrypted(seedAccount.credential) && encrypted(seedAccount.linxiSession?.refreshCredential) && Number.isFinite(seedAccount.linxiSession.accessExpiresAt) && noCredentials(seeded), 'SQLite stores both 林夕 tokens encrypted with the access expiry and without the login password');
+
+  await evict();
+  const beforeRotation = requests.length;
+  const signs = await Promise.all([json(`/api/accounts/${imported[0].id}/checkin`, 'POST'), json(`/api/accounts/${imported[0].id}/checkin`, 'POST')]);
+  const rotationCalls = requests.slice(beforeRotation);
+  const renewalCalls = rotationCalls.filter(call => call.path === '/api/v1/auth/refresh');
+  const checkinCalls = rotationCalls.filter(call => call.path === '/api/v1/check-in' && call.method === 'POST');
+  check(renewalCalls.length === 1 && renewalCalls[0].method === 'POST' && renewalCalls[0].refreshPair === 0 && !rotationCalls.some(call => call.accessPair === 0), 'the nearly expired 林夕 session renews once before authenticated requests');
+  check(signs.some(result => result.lastCheckinStatus === 'ok') && signs.some(result => result.lastCheckinStatus === 'already') && checkinCalls.length === 1 && checkinCalls[0].accessPair === 1, 'concurrent 林夕 check-in requests use the rotated session and submit one check-in POST');
+  const rotated = await stored();
+  const rotatedAccount = rotated.accounts.find(account => account.id === imported[0].id);
+  check(encrypted(rotatedAccount.credential) && encrypted(rotatedAccount.linxiSession?.refreshCredential) && rotatedAccount.credential !== seedAccount.credential && rotatedAccount.linxiSession.refreshCredential !== seedAccount.linxiSession.refreshCredential && rotatedAccount.linxiSession.accessExpiresAt > seedAccount.linxiSession.accessExpiresAt && noCredentials(rotated), 'a successful 林夕 renewal persists the new encrypted pair and later expiry');
+
+  await evict();
+  const beforeReopened = requests.length;
+  const reopened = await json(`/api/accounts/${imported[0].id}/poll`, 'POST');
+  const reopenedCalls = requests.slice(beforeReopened);
+  check(reopened.lastStatus === 'ok' && reopenedCalls.some(call => call.path === '/api/v1/auth/me' && call.accessPair === 1) && reopenedCalls.every(call => call.method === 'GET'), '林夕 polling after eviction restores the rotated access token without refreshing again');
+  rotatedAccount.linxiSession.accessExpiresAt = Date.now() - 1;
+  await raw.exec('UPDATE hub_state SET value = ? WHERE id = 1', JSON.stringify(rotated));
+  await evict();
+  const beforeNextRenewal = requests.length;
+  const renewed = await json(`/api/accounts/${imported[0].id}/poll`, 'POST');
+  const secondRenewalCalls = requests.slice(beforeNextRenewal);
+  const refreshAfterEviction = secondRenewalCalls.filter(call => call.path === '/api/v1/auth/refresh');
+  check(renewed.lastStatus === 'ok' && refreshAfterEviction.length === 1 && refreshAfterEviction[0].refreshPair === 1 && secondRenewalCalls.some(call => call.path === '/api/v1/auth/me' && call.accessPair === 2), 'the next renewal after eviction uses the saved rotated refresh token instead of its consumed predecessor');
+
+  const beforeClear = requests.length;
+  const cleared = await json(sessionRoute, 'DELETE');
+  const clearedState = await stored();
+  const clearedAccount = clearedState.accounts.find(account => account.id === imported[0].id);
+  check(cleared.linxiSessionConfigured === false && cleared.hasCredential === false && !clearedAccount.linxiSession && !clearedAccount.credential && requests.length === beforeClear, 'clearing 林夕 removes the Hub session and access without an upstream logout');
+  check(clearedState.accounts.find(account => account.id === otherSaved.id).credential === otherSaved.credential && noCredentials(clearedState), 'clearing 林夕 leaves the other account intact and no fixture credentials in plaintext');
   check(requests.every(call => !call.newApiUser && !call.hasCookie && call.path.startsWith('/api/v1/')), 'Sub2API never sends New API headers, cookies or legacy routes');
-  check(noCredentials(await json('/api/dashboard')) && noCredentials(await json('/api/logs')), 'dashboard and logs remain free of all Sub2API access tokens');
+  check(noCredentials(await json('/api/dashboard')) && noCredentials(await json('/api/logs')), 'dashboard and logs remain free of all Sub2API credentials');
   console.log(`Sub2API Workers checks passed: ${checks}`);
 } finally {
   await mf.dispose();

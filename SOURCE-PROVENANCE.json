@@ -1,9 +1,9 @@
 {
   "source": "https://github.com/fox988r/checkin-hub",
   "commit": "1c5f9549abadbf4e37caa527f75549d23f57b58e",
-  "portVersion": "1.2.1-cf.1",
+  "portVersion": "1.2.2-cf.1",
   "extensionVersion": "1.2.1",
-  "verificationDate": "2026-12-05",
+  "verificationDate": "2026-12-09",
   "timeZone": "Asia/Shanghai",
   "unchangedOriginalFiles": [
     ".dockerignore",
@@ -79,6 +79,7 @@
     "scripts/prepare.mjs",
     "src/anyrouterChallenge.js",
     "src/browserSession.js",
+    "src/linxiSession.js",
     "src/loginReward.js",
     "src/newApiProtocol.js",
     "src/version.js",
@@ -97,7 +98,7 @@
   ],
   "frontendFiles": {
     "public/app.js": {
-      "sha256": "7f5dc6a8a2b643b2d3335029fbd4ab7f78e764eaab3da35600549115c2296c83",
+      "sha256": "7200c09f053c8366a4fe49b5634cce1d3160385a14eaad4019487587c97e75de",
       "identicalToUpstream": false
     },
     "public/style.css": {
@@ -113,7 +114,7 @@
       "identicalToUpstream": true
     },
     "public/index.html": {
-      "sha256": "4d3549eba79d59c84f9fa3ce6da1bcb0274d971ff312b5b869b8334c96d49cfc",
+      "sha256": "c8592a5d4e79a3fd710c59e187515689fc513b678f17a5110bba396d607242f6",
       "identicalToUpstream": false
     }
   }

@@ -2,7 +2,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { currentRuntime } from '../cf/context.js';
 import { encrypt, readStore, writeStore } from './store.js';
-import { estimateAccountCalls, newApiAuthType, refreshModelCatalog, refreshModelPrice, runAccount, runAll, safeUrl, testModelConnection } from './runner.js';
+import { estimateAccountCalls, newApiAuthType, refreshModelCatalog, refreshModelPrice, runAccount, runAll, safeUrl, serializeAccountRun, testModelConnection } from './runner.js';
 import { APP_VERSION } from './version.js';
 import { isLoginRewardSite, loginRewardReady } from './newApiProtocol.js';
 import { normalizeBrowserCookie, normalizeBrowserUserAgent, sameOrigin } from './browserSession.js';
@@ -16,10 +16,12 @@ import { NOTIFIER_ACTIVE } from '../notifiers/webhook.js';
 import { gatewayStatistics } from './stats.js';
 import { browserAvailable, openBrowserLogin } from './browser.js';
 import { clearPriceAlerts, markPriceAlertsRead, priceAlertsView, scanPriceAlerts } from './price-alerts.js';
+import { authorizeLinxiSession, clearLinxiSession, isLinxiAccount } from './linxiSession.js';
 
-function accountView({ credential, browserCookie, loginPassword, refreshCookie, pricingCookie, apiKey, models, ...account }) {
+function accountView({ credential, browserCookie, loginPassword, refreshCookie, pricingCookie, apiKey, models, linxiSession, ...account }) {
   const loginReward = account.panelType !== 'generic' && isLoginRewardSite(account.baseUrl);
-  return { ...account, checkinMode: loginReward ? 'login' : 'endpoint', loginRewardConfigured: loginRewardReady({ ...account, loginPassword }), hasLoginPassword: Boolean(loginPassword), authType: account.panelType === 'generic' ? account.authType : newApiAuthType({ ...account, credential }), hasCredential: Boolean(credential), hasBrowserCookie: Boolean(browserCookie), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0 };
+  const linxiSessionAvailable = isLinxiAccount(account);
+  return { ...account, checkinMode: loginReward ? 'login' : 'endpoint', loginRewardConfigured: loginRewardReady({ ...account, loginPassword }), hasLoginPassword: Boolean(loginPassword), authType: account.panelType === 'generic' ? account.authType : newApiAuthType({ ...account, credential }), hasCredential: Boolean(credential), hasBrowserCookie: Boolean(browserCookie), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0, linxiSessionAvailable, linxiSessionConfigured: linxiSessionAvailable && Boolean(linxiSession?.refreshCredential) };
 }
 
 export function createApp({ password = process.env.ADMIN_PASSWORD || 'admin', sessionSecret = process.env.APP_SECRET || 'development-only-secret', staticFiles = false } = {}) {
@@ -142,6 +144,10 @@ app.post('/api/accounts', auth, (req, res) => {
     pricingCookie: b.pricingCookie ? encrypt(b.pricingCookie.replace(/^Cookie:\s*/i, '')) : old?.pricingCookie || '',
     apiKey: b.apiKey ? encrypt(b.apiKey.replace(/^Bearer\s+/i, '')) : old?.apiKey || '', updatedAt: new Date().toISOString()
   };
+  if (old?.linxiSession && (credential || !isLinxiAccount(account) || account.userId !== old.userId || authType !== oldAuthType)) {
+    delete account.linxiSession;
+    if (!credential) account.credential = '';
+  }
   if (old?.modelName !== account.modelName) account.modelPrice = null;
   if (b.loginRewardEnabled === true && loginRewardReady(account)) {
     const tag = '自动签到';
@@ -220,6 +226,16 @@ app.post('/api/accounts/:id/browser-open', auth, async (req, res) => {
     const url = await safeUrl(account.baseUrl, '/');
     res.json(await openBrowserLogin(url.href));
   } catch (e) { res.status(503).json({ error: e.message }); }
+});
+app.post('/api/accounts/:id/linxi-session', auth, async (req, res) => {
+  const { id } = req.params;
+  try { res.json(accountView(await serializeAccountRun(id, () => authorizeLinxiSession(id, req.body)))); }
+  catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.delete('/api/accounts/:id/linxi-session', auth, async (req, res) => {
+  const { id } = req.params;
+  try { res.json(accountView(await serializeAccountRun(id, () => clearLinxiSession(id)))); }
+  catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.post('/api/accounts/:id/:action', auth, async (req, res) => { try { res.json(accountView(await runAccount(req.params.id, req.params.action))); } catch (e) { res.status(400).json({ error: e.message }); } });
 app.post('/api/run-all/:action', auth, async (req, res) => { await runAll(req.params.action); res.json({ ok: true }); });

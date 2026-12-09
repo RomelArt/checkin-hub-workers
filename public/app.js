@@ -74,7 +74,12 @@ function render(data) {
       <div class="balance">${esc(a.balance ?? '—')}</div>
       <div class="model-box"><strong>${esc(a.modelName || '尚未选择模型')}</strong><span>${esc(priceWithEstimate(a.modelPrice) || (a.hasApiKey ? '点击选择模型并查看价格' : '请先编辑并填写 API Key'))}</span></div>
       <p class="meta">${a.lastError ? (a.lastErrorKind ? `<b>${errorKindLabel(a.lastErrorKind)}</b>：` : '') + esc(a.lastError) : a.lastCheckinMessage ? esc(a.lastCheckinMessage) : a.lastCheckedAt ? '更新于 ' + new Date(a.lastCheckedAt).toLocaleString() : '等待首次刷新'}</p>
-      <div class="card-actions"><button onclick="run('${a.id}','poll')">刷新</button><button class="secondary" onclick="run('${a.id}','checkin')">${a.checkinMode === 'login' ? '重新登录领奖' : '签到'}</button><button class="ghost" onclick="openTagPicker('${a.id}')">选择标签</button><button class="ghost" onclick="openModels('${a.id}')">选择模型</button><button class="ghost" onclick="testModel('${a.id}',this)">测试模型</button>${a.refreshMode === 'browser' ? `<button class="ghost" onclick="openServerBrowser('${a.id}')">浏览器登录</button>` : ''}<button class="ghost" onclick="edit('${a.id}')">编辑</button><button class="ghost" onclick="removeAccount('${a.id}')">删除</button></div>
+      <div class="card-actions">
+        <button onclick="run('${a.id}','poll')">刷新</button><button class="secondary" onclick="run('${a.id}','checkin')">${a.checkinMode === 'login' ? '重新登录领奖' : '签到'}</button>
+        ${a.linxiSessionAvailable ? `<button class="ghost" data-linxi-account="${esc(a.id)}" onclick="openLinxiSession(this)">林夕续期设置</button>` : ''}
+        <button class="ghost" onclick="openTagPicker('${a.id}')">选择标签</button><button class="ghost" onclick="openModels('${a.id}')">选择模型</button><button class="ghost" onclick="testModel('${a.id}',this)">测试模型</button>
+        ${a.refreshMode === 'browser' ? `<button class="ghost" onclick="openServerBrowser('${a.id}')">浏览器登录</button>` : ''}<button class="ghost" onclick="edit('${a.id}')">编辑</button><button class="ghost" onclick="removeAccount('${a.id}')">删除</button>
+      </div>
     </article>`).join('') : `<article class="panel"><p>${activeFilter ? '这个标签下还没有站点。' : '还没有站点，先添加一个。'}</p></article>`;
 }
 
@@ -278,9 +283,12 @@ $('#addTagForm').onsubmit = async event => {
 $('#add').onclick = () => { const form = $('#accountForm'); form.reset(); form.elements.id.value = ''; $('#accountSaveError').textContent = ''; toggleFields(); $('#editor').showModal(); };
 $('#cancel').onclick = () => { $('#accountForm').elements.loginPassword.value = ''; $('#editor').close(); };
 function isLoginRewardUrl(value) {
+  return isExactSiteUrl(value, 'https://ps.air-outer.com');
+}
+function isExactSiteUrl(value, origin) {
   try {
     const url = new URL(value);
-    return url.origin === 'https://ps.air-outer.com' && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
+    return url.origin === origin && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password;
   } catch { return false; }
 }
 function toggleFields() {
@@ -288,7 +296,10 @@ function toggleFields() {
   const custom = $('#panelType').value === 'generic';
   if ($('#panelType').value === 'sub2api') form.elements.newapiAuthType.value = 'bearer';
   const loginReward = !custom && isLoginRewardUrl(form.elements.baseUrl.value);
+  const anyRouter = !custom && isExactSiteUrl(form.elements.baseUrl.value, 'https://anyrouter.top');
   $('#simpleFields').classList.toggle('hidden', custom);
+  $('#simpleCredentialHint').classList.toggle('hidden', anyRouter);
+  $('#anyRouterCredentialHint').classList.toggle('hidden', !anyRouter);
   $('#advancedFields').classList.toggle('hidden', !custom);
   $('#loginRewardFields').classList.toggle('hidden', !loginReward);
   for (const name of ['loginUsername', 'loginPassword', 'loginRewardEnabled', 'clearLoginPassword']) form.elements[name].disabled = !loginReward;
@@ -361,6 +372,71 @@ window.openServerBrowser = async id => {
     alert(`服务器浏览器打开失败：${error.message}`);
   }
 };
+
+function showLinxiSessionStatus(configured, message) {
+  $('#linxiSessionStatus').textContent = message || (configured ? '云端会话已连接，签到按账号现有标签运行。' : '尚未连接云端会话。');
+  $('#connectLinxiSession').textContent = configured ? '重新登录并连接' : '登录并连接';
+  $('#clearLinxiSession').classList.toggle('hidden', !configured);
+}
+
+window.openLinxiSession = button => {
+  const account = accounts.find(item => item.id === button.dataset.linxiAccount);
+  const dialog = $('#linxiSessionDialog');
+  if (!account?.linxiSessionAvailable || dialog.open || $('#connectLinxiSession').disabled) return;
+  const form = $('#linxiSessionForm');
+  form.reset();
+  form.dataset.accountId = account.id;
+  $('#linxiSessionTitle').textContent = `${account.name} · 林夕续期设置`;
+  $('#linxiSessionError').textContent = '';
+  showLinxiSessionStatus(account.linxiSessionConfigured);
+  dialog.showModal();
+};
+
+async function changeLinxiSession(method, body) {
+  const form = $('#linxiSessionForm');
+  const connect = $('#connectLinxiSession');
+  const id = form.dataset.accountId;
+  if (connect.disabled || !id) return;
+  const linking = method === 'POST';
+  const controls = [connect, $('#clearLinxiSession'), $('#closeLinxiSession'), form.elements.email, form.elements.password];
+  for (const control of controls) control.disabled = true;
+  $('#linxiSessionError').textContent = '';
+  $('#linxiSessionStatus').textContent = linking ? '正在登录林夕并核对账号…' : '正在清除积分台会话…';
+  try {
+    const account = await api(`/api/accounts/${encodeURIComponent(id)}/linxi-session`, { method, body });
+    if (account.id !== id || account.linxiSessionConfigured !== linking) throw new Error('未收到会话状态确认，请刷新页面核对。');
+    accounts = accounts.map(item => item.id === id ? account : item);
+    render({ ...dashboardData, accounts });
+    showLinxiSessionStatus(linking, linking ? '云端会话已连接，签到按账号现有标签运行。' : '积分台会话已清除。');
+  } catch (error) {
+    showLinxiSessionStatus(accounts.find(item => item.id === id)?.linxiSessionConfigured);
+    $('#linxiSessionError').textContent = error.message;
+  } finally {
+    for (const control of controls) control.disabled = false;
+  }
+}
+
+$('#linxiSessionForm').onsubmit = event => {
+  event.preventDefault();
+  const fields = event.target.elements;
+  const body = JSON.stringify({ email: fields.email.value, password: fields.password.value });
+  fields.password.value = '';
+  return changeLinxiSession('POST', body);
+};
+$('#clearLinxiSession').onclick = () => changeLinxiSession('DELETE');
+$('#closeLinxiSession').onclick = () => $('#linxiSessionDialog').close();
+$('#linxiSessionDialog').addEventListener('cancel', event => {
+  if ($('#connectLinxiSession').disabled) event.preventDefault();
+});
+$('#linxiSessionDialog').addEventListener('close', () => {
+  const form = $('#linxiSessionForm');
+  const id = form.dataset.accountId;
+  form.reset();
+  delete form.dataset.accountId;
+  const trigger = Array.from(document.querySelectorAll('[data-linxi-account]')).find(button => button.dataset.linxiAccount === id);
+  trigger?.focus();
+});
+
 let taggingAccount = '';
 window.openTagPicker = id => {
   taggingAccount = id; const account = accounts.find(x => x.id === id); const selected = new Set(account.tags || []);

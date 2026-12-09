@@ -4,6 +4,7 @@ const USER_PATH = '/api/v1/auth/me';
 const STATUS_PATH = '/api/v1/check-in/status';
 const CHECKIN_PATH = '/api/v1/check-in';
 const SETTINGS_PATH = '/api/v1/settings/public';
+export const SUB2API_ACCESS_EXPIRED = 'SUB2API_ACCESS_EXPIRED';
 const numericId = value => /^\d{1,20}$/.test(String(value ?? '')) ? String(value).replace(/^0+(?=\d)/, '') : '';
 const amount = value => (typeof value === 'number' || (typeof value === 'string' && value.trim())) && Number.isFinite(Number(value)) ? Number(value) : null;
 const object = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -24,7 +25,11 @@ async function request(ctx, path, options = {}) {
     const detail = response?.status >= 300 && response.status < 400 ? '接口重定向，未继续请求'
       : !object(body) ? '接口没有返回有效 JSON，可能需要访问验证'
       : remoteMessage || '接口响应格式或成功标志不正确';
-    throw new Error(`${path}：${safeMessage(ctx, detail)} (HTTP ${response?.status || 0})`);
+    const error = new Error(`${path}：${safeMessage(ctx, detail)} (HTTP ${response?.status || 0})`);
+    if (path === USER_PATH && response?.status === 401 && (body?.code === 'TOKEN_EXPIRED' || body?.reason === 'TOKEN_EXPIRED')) {
+      error.code = SUB2API_ACCESS_EXPIRED;
+    }
+    throw error;
   }
   return body.data;
 }

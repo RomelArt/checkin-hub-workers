@@ -9,6 +9,8 @@ import { notifySafe } from '../notifiers/registry.js';
 import { browserSessionHeaders } from './browserSession.js';
 import { anyRouterChallengeCookie, mergeAnyRouterCookies } from './anyrouterChallenge.js';
 import { isLoginRewardSite, loginRewardReady } from './newApiProtocol.js';
+import { SUB2API_ACCESS_EXPIRED } from '../adapters/sub2api.js';
+import { isLinxiAccount, linxiSessionUnchanged, renewLinxiSession } from './linxiSession.js';
 
 const failureStreaks = new Map();
 export const DEFAULT_BROWSER_USER_AGENT = 'Mozilla/5.0 (Linux; Android 6.0; Nexus 5 Build/MRA58N) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36 Edg/136.0.0.0';
@@ -514,6 +516,7 @@ async function runAccountUnlocked(id, action = 'poll') {
   const originalRefreshCookie = account.refreshCookie;
   const originalBrowserCookie = account.browserCookie;
   const loginRewardRun = action === 'checkin' && account.panelType !== 'generic' && isLoginRewardSite(account.baseUrl);
+  const linxiRun = isLinxiAccount(account);
   const loginSessionFields = ['baseUrl', 'userId', 'panelType', 'adapterId', 'credential', 'authType', 'authTypeVerified', 'headerName', 'browserCookie', 'browserUserAgent', 'refreshCookie', 'loginUsername', 'loginPassword', 'loginRewardEnabled', 'enabled'];
   const originalLoginSession = Object.fromEntries(loginSessionFields.map(field => [field, account[field]]));
   const previousBalanceRaw = account.balanceRaw;
@@ -521,7 +524,17 @@ async function runAccountUnlocked(id, action = 'poll') {
   let run;
   try {
     const adapter = resolveAdapterForAccount(account);
-    const result = await adapter.run(createAdapterContext(account), account, action);
+    const renewed = linxiRun && await renewLinxiSession(account);
+    let result;
+    try {
+      result = await adapter.run(createAdapterContext(account), account, action);
+    } catch (error) {
+      // Only an explicit expiry from the initial read-only identity request is
+      // eligible for another attempt. A check-in POST is never replayed here.
+      if (!linxiRun || !account.linxiSession || renewed || error.code !== SUB2API_ACCESS_EXPIRED) throw error;
+      await renewLinxiSession(account, true);
+      result = await adapter.run(createAdapterContext(account), account, action);
+    }
     account.balance = result.balance;
     account.balanceRaw = result.rawBalance;
     account.quotaPerUnit = result.quotaPerUnit || account.quotaPerUnit || 500000;
@@ -567,7 +580,7 @@ async function runAccountUnlocked(id, action = 'poll') {
   return mutateStore(latest => {
     const saved = latest.accounts.find(x => x.id === id);
     const loginSessionUnchanged = saved && loginSessionFields.every(field => saved[field] === originalLoginSession[field]);
-    if (saved && (!loginRewardRun || loginSessionUnchanged)) {
+    if (saved && (!loginRewardRun || loginSessionUnchanged) && (!linxiRun || linxiSessionUnchanged(saved, account))) {
       for (const field of ['balance', 'balanceRaw', 'quotaPerUnit', 'detectedType', 'adapterId', 'lastStatus', 'lastError', 'lastErrorKind', 'lastCheckedAt', 'lastCheckinAt', 'lastCheckinStatus', 'lastCheckinMessage']) {
         if (Object.hasOwn(account, field)) saved[field] = account[field];
       }

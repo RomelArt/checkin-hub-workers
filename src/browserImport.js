@@ -270,6 +270,7 @@ export function installImportRoutes(app, adminAuth) {
             let account;
             if (old) {
               account = { ...old, ...shared, updatedAt: now };
+              delete account.linxiSession;
               db.accounts[db.accounts.indexOf(old)] = account;
             } else {
               account = {
