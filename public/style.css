@@ -28,3 +28,16 @@ dialog{width:min(640px,calc(100% - 24px));max-height:calc(100vh - 32px);overflow
 .import-panel{margin-top:10px}.import-record{padding:4px 10px;border-radius:999px;background:var(--soft);color:var(--deep);font-size:11px;font-weight:650}.import-record.failed{background:#ffe6ec;color:var(--red)}.import-token-value{grid-column:1/-1;padding:10px 13px;border:1px dashed var(--pink);border-radius:13px;background:rgba(255,240,247,.8);color:var(--deep);font-size:12px;font-weight:700;word-break:break-all}
 .import-setting{display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--muted);font-size:12px;font-weight:650}.import-setting input{width:15px;height:15px;padding:0;accent-color:var(--deep)}
 .card .meta b{color:var(--red)}
+
+#web-checkins{margin-bottom:18px;scroll-margin-top:20px}
+#web-checkins h2{margin-bottom:4px}
+#web-count{font-weight:600;color:var(--deep);margin-left:8px}
+#web-checkins p{margin:0 0 12px}
+#web-sites article,.web-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#web-sites article{padding:13px 0;justify-content:space-between;border-top:1px solid var(--line);scroll-margin-top:22px}
+#web-sites article:last-child{padding-bottom:0}
+#web-sites article:target{background:var(--soft)}
+.web-info span,.web-actions a{font-size:13px;font-weight:700;color:#a44a6e;margin-left:6px}
+.web-info .web-done{color:#247353}
+.web-actions button{font-size:13px;padding:9px 12px}
+#web-message{color:var(--red)}

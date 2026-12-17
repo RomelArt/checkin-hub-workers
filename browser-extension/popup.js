@@ -293,6 +293,18 @@ function probeInPage(hubOrigin, limits = {}) {
 }
 
 async function probeTab(tab, hubUrl, userId = '', authorization = '') {
+  // These pages have their own check-in flows. No injected credential probe.
+  const web = new Map([
+    ['https://gogo.aiqingxiang.xyz', ['qingxiang','轻享 AI','/check-in']],
+    ['https://ai.chatflowsai.com', ['chatflows','ChatflowsAI','/custom/daily-checkin']]
+  ]).get(tab.origin);
+  if (web) {
+    const [id, name, path] = web;
+    const link = new URL(hubUrl);
+    if (link.protocol !== 'https:' && !['localhost','127.0.0.1'].includes(link.hostname)) throw Error('请设置 HTTPS 积分台地址');
+    return { origin:tab.origin, name, status:'web', panelType:'web', importable:false, loggedIn:false,
+      hubLink:link.origin + '/#web-' + id, siteLink:tab.origin + path };
+  }
   try {
     const [injection] = await withTimeout(callApi(chrome.scripting.executeScript.bind(chrome.scripting), {
       target: { tabId: tab.tabId ?? tab.id },
@@ -354,6 +366,11 @@ function badge(site) {
 function renderResults() {
   const items = [...scanResults.values()];
   $('#results').innerHTML = items.map((site, index) => {
+    if (site.status === 'web') return `<div class="site">
+      <div class="head"><span class="name">${escapeHtml(site.name)}</span><span class="badge ok">网页签到</span></div>
+      <p class="hint">在积分台的网页签到合集里加入，在原站领取。无需导入登录凭据。</p>
+      <a target="_blank" rel="noopener noreferrer" href="${escapeHtml(site.hubLink)}">前往积分台加入或查看 ↗</a> ·
+      <a target="_blank" rel="noopener noreferrer" href="${escapeHtml(site.siteLink)}">打开签到页 ↗</a></div>`;
     const anyRouter = site.origin === 'https://anyrouter.top';
     return `
     <div class="site" data-origin="${site.origin}">
@@ -439,7 +456,9 @@ function selectedSites() {
 function refreshImportButton() {
   const settingsReady = settings.hubUrl && settings.importToken;
   $('#importBtn').disabled = scanBusy || authBusy || !(selectedSites().length && settingsReady);
-  if (!settingsReady) $('#importStatus').textContent = '请先在「积分台连接设置」里填写地址与导入 Token。';
+  if (scanResults.size && [...scanResults.values()].every(s => s.status === 'web')) {
+    $('#importStatus').textContent = '请使用上方网页签到链接。';
+  } else if (!settingsReady) $('#importStatus').textContent = '请先在「积分台连接设置」里填写地址与导入 Token。';
 }
 
 function escapeHtml(value = '') {
@@ -542,7 +561,8 @@ async function runScan(kind) {
   for (const site of sites) scanResults.set(site.origin, site);
   const okCount = sites.filter(site => site.status === 'ok').length;
   const errorCount = sites.filter(site => site.status === 'error').length;
-  $('#scanStatus').textContent = `扫描完成：${sites.length} 个站点，${okCount} 个已登录可用${errorCount ? `，${errorCount} 个探测失败（见下方原因）` : ''}。`;
+  const webCount = sites.filter(site => site.status === 'web').length;
+  $('#scanStatus').textContent = `扫描完成：${sites.length} 个站点，${okCount} 个已登录可用${webCount ? `，${webCount} 个网页签到` : ''}${errorCount ? `，${errorCount} 个探测失败（见下方原因）` : ''}。`;
   } catch (error) {
     $('#scanStatus').textContent = `扫描失败：${error.message}`;
   } finally {

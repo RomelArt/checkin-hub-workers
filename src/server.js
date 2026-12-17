@@ -1,4 +1,5 @@
 import express from 'express';
+import { installWebCheckins, webCheckins } from './webCheckins.js';
 import crypto from 'node:crypto';
 import { currentRuntime } from '../cf/context.js';
 import { encrypt, readStore, writeStore } from './store.js';
@@ -34,6 +35,7 @@ installGateway(app);
 function cookies(req) { return Object.fromEntries((req.headers.cookie || '').split(';').filter(Boolean).map(x => x.trim().split('='))); }
 function auth(req, res, next) { if (!validSession(cookies(req).session, sessionSecret)) return res.status(401).json({ error: '请先登录' }); next(); }
 installImportRoutes(app, auth);
+installWebCheckins(app, auth);
 app.get('/api/notifiers', auth, (_req, res) => res.json({ active: NOTIFIER_ACTIVE ? ['webhook'] : [] }));
 // 通用站点发现：只读 GET 探测 + adapter 评分，dry-run 上下文双保险拦截写请求。
 app.post('/api/discover', auth, async (req, res) => {
@@ -78,7 +80,7 @@ app.post('/api/logout', auth, (_req, res) => { res.setHeader('set-cookie', 'sess
 app.get('/api/dashboard', auth, (_req, res) => {
   const db = readStore();
   const tags = [...new Set([...(db.tags || []), ...db.accounts.flatMap(account => account.tags || [])])];
-  res.json({ accounts: db.accounts.map(accountView), tags, pollTags: db.pollTags || [], runs: db.runs.slice(0, 30), priceAlertUnreadCount: priceAlertsView(db).unreadCount });
+  res.json({ accounts: db.accounts.map(accountView), webCheckins: webCheckins(db), tags, pollTags: db.pollTags || [], runs: db.runs.slice(0, 30), priceAlertUnreadCount: priceAlertsView(db).unreadCount });
 });
 app.get('/api/stats', auth, (_req, res) => {
   const db = readStore();

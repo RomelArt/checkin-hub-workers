@@ -1030,3 +1030,17 @@ test('a generic auth_token alone does not reroute another panel to Sub2API', asy
   assert.equal(detectSite(result).panelType, 'newapi');
   assert.ok(paths.every(path => !path.startsWith('/api/v1/')));
 });
+
+test('web collection routes both exact sites without probing or collecting credentials', async () => {
+  const popup = await makePopup({ query(_filter, callback) {
+    callback([{ id:1, url:'https://ai.chatflowsai.com/dashboard' }, { id:2, url:'https://gogo.aiqingxiang.xyz/redeem' }]);
+  }});
+  await popup.runScan('all');
+  assert.equal(popup.calls.injections,0);
+  assert.equal(popup.calls.cookies,0);
+  assert.equal(popup.getResults().length,2);
+  assert.ok(popup.getResults().every(s => s.status === 'web' && !s.loggedIn && !s.importable));
+  assert.match(popup.node('#results').innerHTML,/hub.example\/#web-chatflows/);
+  assert.match(popup.node('#results').innerHTML,/hub.example\/#web-qingxiang/);
+  assert.match(popup.node('#scanStatus').textContent,/2 个网页签到/);
+});

@@ -51,7 +51,48 @@ async function load() {
   }
 }
 
+let webReset;
+function renderWebCheckins(sites = []) {
+  clearTimeout(webReset);
+  $('#web-checkins').classList.toggle('hidden', !sites.length);
+  if (!sites.length) return;
+  const joined = sites.filter(s => s.joined);
+  $('#web-count').textContent = joined.length ? `已确认 ${joined.filter(s => s.confirmed).length} / ${joined.length}` : '待加入';
+  $('#web-sites').innerHTML = sites.map(s => {
+    const action = (type, label, style = '') => `<button type="button" class="${style}" data-id="${s.id}" data-period="${s.period}" data-action="${type}" aria-label="${s.name} ${label}">${label}</button>`;
+    const next = new Intl.DateTimeFormat('zh-CN', { timeZone:'Asia/Shanghai', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hourCycle:'h23' }).format(s.resetAt);
+    return `<article id="web-${s.id}">
+      <div class="web-info"><strong>${s.name}</strong> <span class="${s.confirmed ? 'web-done' : ''}">${!s.joined ? '未加入' : s.confirmed ? '✓ 本轮已确认' : '待核对'}</span>
+      <div class="hint">${s.period} 轮次 · ${next} 重置</div></div>
+      <div class="web-actions">${s.joined ? `<a href="${s.url}" target="_blank" rel="noopener noreferrer">打开签到页 ↗</a>
+      ${s.confirmed ? action('undo','撤销确认','ghost') : action('confirm','已在原站领取')}
+      ${action('leave','移出','ghost')}` : action('join','加入合集')}</div>
+    </article>`;
+  }).join('');
+  const delay = Math.min(...sites.map(s => s.resetAt)) - Date.now();
+  webReset = setTimeout(() => {
+    if (!$('#app').classList.contains('hidden')) load();
+  }, Math.max(30000, delay + 1000));
+}
+
+$('#web-sites').onclick = async event => {
+  const button = event.target.closest('button[data-action]');
+  if (!button || button.disabled) return;
+  const { id, period, action } = button.dataset;
+  if (action === 'leave' && !confirm('移出合集会清除本轮确认记录，不影响原站奖励。继续吗？')) return;
+  button.disabled = true;
+  $('#web-message').textContent = '';
+  try {
+    await api('/api/web-checkins/' + encodeURIComponent(id), { method:'POST', body:JSON.stringify({ action, period }) });
+    await load();
+  } catch (error) {
+    $('#web-message').textContent = error.message;
+    button.disabled = false;
+  }
+};
+
 function render(data) {
+  renderWebCheckins(data.webCheckins);
   dashboardData = data;
   $('#siteCount').textContent = data.accounts.length;
   $('#okCount').textContent = data.accounts.filter(x => x.lastStatus === 'ok').length;
