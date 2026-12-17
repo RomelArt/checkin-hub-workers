@@ -9,6 +9,7 @@ import { notifySafe } from '../notifiers/registry.js';
 import { browserSessionHeaders } from './browserSession.js';
 import { anyRouterChallengeCookie, mergeAnyRouterCookies } from './anyrouterChallenge.js';
 import { isLoginRewardSite, loginRewardReady } from './newApiProtocol.js';
+import { needsConnection } from './dailySites.js';
 import { SUB2API_ACCESS_EXPIRED } from '../adapters/sub2api.js';
 import { isLinxiAccount, linxiSessionUnchanged, renewLinxiSession } from './linxiSession.js';
 
@@ -512,6 +513,7 @@ async function runAccountUnlocked(id, action = 'poll') {
   const db = readStore();
   const account = db.accounts.find(x => x.id === id);
   if (!account || !account.enabled) throw new Error('账户不存在或已停用');
+  if (needsConnection(account)) throw new Error('请先连接此站点的云端账号');
   const originalCredential = account.credential;
   const originalRefreshCookie = account.refreshCookie;
   const originalBrowserCookie = account.browserCookie;
@@ -611,7 +613,7 @@ export function runAccount(id, action = 'poll') {
 
 export function shouldPoll(account, pollTags = []) {
   const enabledTags = new Set(pollTags);
-  return account.enabled && Array.isArray(account.tags) && account.tags.some(tag => enabledTags.has(tag));
+  return account.enabled && !needsConnection(account) && Array.isArray(account.tags) && account.tags.some(tag => enabledTags.has(tag));
 }
 
 export async function runAll(action = 'poll') {

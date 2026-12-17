@@ -1,5 +1,6 @@
 // Sub2API uses USD balances and the /api/v1 protocol, independently of New API.
 // The check-in extension is optional; all discovery and import requests are GET.
+import { dailySite, dailyPeriod } from '../src/dailySites.js';
 const USER_PATH = '/api/v1/auth/me';
 const STATUS_PATH = '/api/v1/check-in/status';
 const CHECKIN_PATH = '/api/v1/check-in';
@@ -104,6 +105,54 @@ async function claimXingchiCheckin(ctx, account, user) {
   return { ...balanceResult(refreshedUser), checkin: { status: 'ok', message } };
 }
 
+async function dailyStatus(ctx, site) {
+  const data = await request(ctx, site.status, { headers: USER_UI_HEADERS });
+  const period = dailyPeriod(site, ctx.now || Date.now());
+  const blocked = xingchiNeedsVerification(data) || data.requires_captcha === true;
+  if (site.id === 'chatflows') {
+    if (data.period_key !== period || typeof data.can_checkin !== 'boolean' ||
+        (!data.can_checkin && !data.checked_in_at) || (data.can_checkin && data.checked_in_at)) {
+      throw new Error('ChatflowsAI 本轮状态不明确，请在原站核对');
+    }
+    return { supported: true, checkedToday: !data.can_checkin, turnstileRequired: blocked, data };
+  }
+  if (typeof data.enabled !== 'boolean' || (data.enabled && typeof data.checked_in_today !== 'boolean')) {
+    throw new Error('轻享 AI 签到状态不明确，请在原站核对');
+  }
+  return { supported: data.enabled, checkedToday: data.checked_in_today, turnstileRequired: blocked, data };
+}
+
+async function claimDaily(ctx, site, user) {
+  const before = await dailyStatus(ctx, site);
+  if (!before.supported) throw new Error('该站未启用签到');
+  const result = (state, already, reward) => ({
+    ...balanceResult(user, state.data),
+    checkin: { status: already ? 'already' : 'ok', message: already ? '本轮已签到' :
+      '签到成功' + (reward === null ? '' : '，额度 +' + reward.toFixed(2)) }
+  });
+  if (before.checkedToday) return result(before, true, null);
+  if (before.turnstileRequired) throw new Error('该站需要人机验证，请在原站完成');
+  if (ctx.dryRun) throw new Error('dry-run：已拦截签到');
+  let response;
+  try {
+    response = await ctx.fetchJson(site.claim, { method: 'POST', headers: USER_UI_HEADERS });
+  } catch { throw new Error(unconfirmedCheckin); }
+  const body = response?.data;
+  const already = response?.status === 409 || body?.code === 409 || body?.data?.already_checked_in === true;
+  if (!already && (response?.status !== 200 || body?.code !== 0 || !object(body.data))) {
+    throw new Error('签到未获确认 (HTTP ' + (response?.status || 0) + ')，请在原站核对');
+  }
+  // Never retry a write; require a positive state on the same cycle.
+  const after = await dailyStatus(ctx, site).catch(() => null);
+  if (!after?.supported || !after.checkedToday) throw new Error(unconfirmedCheckin);
+  const reward = amount(site.id === 'chatflows' ? body?.data?.amount : body?.data?.reward_amount);
+  if (site.id === 'qingxiang' && !already && reward !== null && amount(after.data.balance) === null) {
+    const current = await request(ctx, USER_PATH, { headers: USER_UI_HEADERS }).catch(() => null);
+    if (current && numericId(current.id) === numericId(user.id) && amount(current.balance) !== null) user = current;
+  }
+  return result(after, already, reward);
+}
+
 const adapter = {
   id: 'sub2api', name: 'Sub2API', auth: 'bearer', family: ['sub2api'],
 
@@ -124,6 +173,8 @@ const adapter = {
   async getUser(ctx) { return readUser(ctx, { userId: ctx.userId }); },
 
   async getCheckinStatus(ctx) {
+    const site = dailySite(ctx.baseUrl);
+    if (site) return dailyStatus(ctx, site);
     const xingchi = usesXingchiCheckin(ctx);
     const data = await readStatus(ctx, xingchi);
     return {
@@ -137,6 +188,7 @@ const adapter = {
 
   async getBalance(ctx, account) {
     const user = await readUser(ctx, account);
+    if (dailySite(ctx.baseUrl)) return balanceResult(user);
     // Some forks put the free balance only in their optional check-in status.
     const status = !usesXingchiCheckin(ctx) && amount(user.free_balance) === null ? await readStatus(ctx).catch(() => ({})) : {};
     return balanceResult(user, status);
@@ -145,6 +197,8 @@ const adapter = {
   async run(ctx, account, action) {
     if (action !== 'checkin') return this.getBalance(ctx, account);
     const user = await readUser(ctx, account);
+    const site = dailySite(ctx.baseUrl);
+    if (site) return claimDaily(ctx, site, user);
     const xingchi = usesXingchiCheckin(ctx);
     const status = await readStatus(ctx, xingchi);
     if (!status.enabled) throw new Error('该 Sub2API 站点未启用签到');

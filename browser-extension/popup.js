@@ -367,9 +367,9 @@ function renderResults() {
   const items = [...scanResults.values()];
   $('#results').innerHTML = items.map((site, index) => {
     if (site.status === 'web') return `<div class="site">
-      <div class="head"><span class="name">${escapeHtml(site.name)}</span><span class="badge ok">网页签到</span></div>
-      <p class="hint">在积分台的网页签到合集里加入，在原站领取。无需导入登录凭据。</p>
-      <a target="_blank" rel="noopener noreferrer" href="${escapeHtml(site.hubLink)}">前往积分台加入或查看 ↗</a> ·
+      <div class="head"><span class="name">${escapeHtml(site.name)}</span><span class="badge ok">云端签到</span></div>
+      <p class="hint">到积分台对应的站点卡片点击「连接自动签到」。无需通过扩展导入登录凭据。</p>
+      <a target="_blank" rel="noopener noreferrer" href="${escapeHtml(site.hubLink)}">打开积分台站点卡片 ↗</a> ·
       <a target="_blank" rel="noopener noreferrer" href="${escapeHtml(site.siteLink)}">打开签到页 ↗</a></div>`;
     const anyRouter = site.origin === 'https://anyrouter.top';
     return `
@@ -457,7 +457,7 @@ function refreshImportButton() {
   const settingsReady = settings.hubUrl && settings.importToken;
   $('#importBtn').disabled = scanBusy || authBusy || !(selectedSites().length && settingsReady);
   if (scanResults.size && [...scanResults.values()].every(s => s.status === 'web')) {
-    $('#importStatus').textContent = '请使用上方网页签到链接。';
+    $('#importStatus').textContent = '请使用上方站点卡片链接。';
   } else if (!settingsReady) $('#importStatus').textContent = '请先在「积分台连接设置」里填写地址与导入 Token。';
 }
 
@@ -562,7 +562,7 @@ async function runScan(kind) {
   const okCount = sites.filter(site => site.status === 'ok').length;
   const errorCount = sites.filter(site => site.status === 'error').length;
   const webCount = sites.filter(site => site.status === 'web').length;
-  $('#scanStatus').textContent = `扫描完成：${sites.length} 个站点，${okCount} 个已登录可用${webCount ? `，${webCount} 个网页签到` : ''}${errorCount ? `，${errorCount} 个探测失败（见下方原因）` : ''}。`;
+  $('#scanStatus').textContent = `扫描完成：${sites.length} 个站点，${okCount} 个已登录可用${webCount ? `，${webCount} 个云端签到` : ''}${errorCount ? `，${errorCount} 个探测失败（见下方原因）` : ''}。`;
   } catch (error) {
     $('#scanStatus').textContent = `扫描失败：${error.message}`;
   } finally {

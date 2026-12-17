@@ -1,5 +1,5 @@
 import express from 'express';
-import { installWebCheckins, webCheckins } from './webCheckins.js';
+import { dailySite, dailyPeriod, migrateWebCheckins, needsConnection } from './dailySites.js';
 import crypto from 'node:crypto';
 import { currentRuntime } from '../cf/context.js';
 import { encrypt, readStore, writeStore } from './store.js';
@@ -22,7 +22,12 @@ import { authorizeLinxiSession, clearLinxiSession, isLinxiAccount } from './linx
 function accountView({ credential, browserCookie, loginPassword, refreshCookie, pricingCookie, apiKey, models, linxiSession, ...account }) {
   const loginReward = account.panelType !== 'generic' && isLoginRewardSite(account.baseUrl);
   const linxiSessionAvailable = isLinxiAccount(account);
-  return { ...account, checkinMode: loginReward ? 'login' : 'endpoint', loginRewardConfigured: loginRewardReady({ ...account, loginPassword }), hasLoginPassword: Boolean(loginPassword), authType: account.panelType === 'generic' ? account.authType : newApiAuthType({ ...account, credential }), hasCredential: Boolean(credential), hasBrowserCookie: Boolean(browserCookie), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0, linxiSessionAvailable, linxiSessionConfigured: linxiSessionAvailable && Boolean(linxiSession?.refreshCredential) };
+  const site = account.panelType === 'sub2api' && dailySite(account.baseUrl);
+  const daily = site ? {
+    siteId: site.id, page: site.origin + site.page, hour: site.hour, period: dailyPeriod(site),
+    pending: needsConnection({ ...account, credential })
+  } : null;
+  return { ...account, daily, checkinMode: loginReward ? 'login' : 'endpoint', loginRewardConfigured: loginRewardReady({ ...account, loginPassword }), hasLoginPassword: Boolean(loginPassword), authType: account.panelType === 'generic' ? account.authType : newApiAuthType({ ...account, credential }), hasCredential: Boolean(credential), hasBrowserCookie: Boolean(browserCookie), hasRefreshCookie: Boolean(refreshCookie), hasPricingCookie: Boolean(pricingCookie), hasApiKey: Boolean(apiKey), modelCount: models?.length || 0, linxiSessionAvailable, linxiSessionConfigured: linxiSessionAvailable && Boolean(linxiSession?.refreshCredential) };
 }
 
 export function createApp({ password = process.env.ADMIN_PASSWORD || 'admin', sessionSecret = process.env.APP_SECRET || 'development-only-secret', staticFiles = false } = {}) {
@@ -35,7 +40,7 @@ installGateway(app);
 function cookies(req) { return Object.fromEntries((req.headers.cookie || '').split(';').filter(Boolean).map(x => x.trim().split('='))); }
 function auth(req, res, next) { if (!validSession(cookies(req).session, sessionSecret)) return res.status(401).json({ error: '请先登录' }); next(); }
 installImportRoutes(app, auth);
-installWebCheckins(app, auth);
+
 app.get('/api/notifiers', auth, (_req, res) => res.json({ active: NOTIFIER_ACTIVE ? ['webhook'] : [] }));
 // 通用站点发现：只读 GET 探测 + adapter 评分，dry-run 上下文双保险拦截写请求。
 app.post('/api/discover', auth, async (req, res) => {
@@ -79,8 +84,9 @@ app.post('/api/login', (req, res) => {
 app.post('/api/logout', auth, (_req, res) => { res.setHeader('set-cookie', 'session=; Path=/; Max-Age=0'); res.json({ ok: true }); });
 app.get('/api/dashboard', auth, (_req, res) => {
   const db = readStore();
+  if (migrateWebCheckins(db)) writeStore(db);
   const tags = [...new Set([...(db.tags || []), ...db.accounts.flatMap(account => account.tags || [])])];
-  res.json({ accounts: db.accounts.map(accountView), webCheckins: webCheckins(db), tags, pollTags: db.pollTags || [], runs: db.runs.slice(0, 30), priceAlertUnreadCount: priceAlertsView(db).unreadCount });
+  res.json({ accounts: db.accounts.map(accountView), tags, pollTags: db.pollTags || [], runs: db.runs.slice(0, 30), priceAlertUnreadCount: priceAlertsView(db).unreadCount });
 });
 app.get('/api/stats', auth, (_req, res) => {
   const db = readStore();
@@ -146,7 +152,7 @@ app.post('/api/accounts', auth, (req, res) => {
     pricingCookie: b.pricingCookie ? encrypt(b.pricingCookie.replace(/^Cookie:\s*/i, '')) : old?.pricingCookie || '',
     apiKey: b.apiKey ? encrypt(b.apiKey.replace(/^Bearer\s+/i, '')) : old?.apiKey || '', updatedAt: new Date().toISOString()
   };
-  if (old?.linxiSession && (credential || !isLinxiAccount(account) || account.userId !== old.userId || authType !== oldAuthType)) {
+  if (old?.linxiSession && (credential || old.baseUrl !== account.baseUrl || !isLinxiAccount(account) || account.userId !== old.userId || authType !== oldAuthType)) {
     delete account.linxiSession;
     if (!credential) account.credential = '';
   }

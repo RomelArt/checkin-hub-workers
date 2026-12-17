@@ -23,6 +23,8 @@ const tokens = new Map(users.map(user => [user.token, user]));
 const states = new Map(users.map((user, index) => [user.id, { enabled: true, checked_in_today: index === 1, turnstile_required: false }]));
 const returnedIds = new Map(users.map(user => [user.id, Number(user.id)]));
 const requests = [];
+const dailyClaims = new Map();
+const dailyHosts = ['gogo.aiqingxiang.xyz','ai.chatflowsai.com'];
 let ambiguousPost = false;
 let currentLinxiPair = 0;
 let xingchiClaimed = false;
@@ -58,6 +60,29 @@ const options = convertV4MiniflareOptions({
     const user = tokens.get(accessToken);
     const observation = { host: url.hostname, path: url.pathname, method: request.method, identity: user?.id || null, hasCookie: request.headers.has('cookie'), newApiUser: request.headers.get('new-api-user'), accessPair: linxiPairs.findIndex(pair => pair.access === accessToken), body: undefined };
     requests.push(observation);
+    if (dailyHosts.includes(url.hostname)) {
+      const chat = url.hostname === dailyHosts[1];
+      const id = chat ? 72 : 71;
+      const access = 'fixture-daily-' + id;
+      const claimed = dailyClaims.has(id);
+      if (url.pathname === '/api/v1/settings/public') return success({site_name:'test',turnstile_enabled:false});
+      if (url.pathname === '/api/v1/auth/login' && request.method === 'POST') {
+        return success({user:{id},access_token:access,refresh_token:access+'-refresh',expires_in:3600});
+      }
+      if (accessToken !== access || observation.hasCookie || observation.newApiUser) return new Response(null,{status:401});
+      if (url.pathname === '/api/v1/auth/me') return success({id,balance:claimed?60:10});
+      const route = chat ? '/api/checkin' : '/api/v1/check-in';
+      if (url.pathname === route + '/status' && request.method === 'GET') {
+        return success(chat ? {can_checkin:!claimed,checked_in_at:claimed ? new Date().toISOString() : null,
+          period_key:new Date(Date.now()-4*3600000).toISOString().slice(0,10), balance:claimed?60:10}
+          : {enabled:true,checked_in_today:claimed});
+      }
+      if (url.pathname === route && request.method === 'POST' && (await request.text()) === '') {
+        dailyClaims.set(id,(dailyClaims.get(id)||0)+1);
+        return success(chat ? {amount:50} : {reward_amount:50,already_checked_in:false});
+      }
+      return new Response(null,{status:404});
+    }
     if (url.origin === xingchi.origin) {
       if (accessToken !== xingchi.token || observation.hasCookie || observation.newApiUser || request.headers.get('x-user-ui-request') !== '1') {
         return Response.json({ code: 'UNAUTHORIZED' }, { status: 401 });
@@ -281,6 +306,40 @@ try {
     && xingchiCalls.every(call => call.identity === xingchi.id), 'the scheduled Xingchi claim uses a single POST and another check-in observes the existing claim');
   check(requests.every(call => !call.newApiUser && !call.hasCookie && call.path.startsWith('/api/v1/')), 'Sub2API never sends New API headers, cookies or legacy routes');
   check(noCredentials(await json('/api/dashboard')) && noCredentials(await json('/api/logs')), 'dashboard and logs remain free of all Sub2API credentials');
+  await json('/api/accounts/'+xingchiId+'/tags','POST',{tags:[]});
+  const oldState = await stored();
+  oldState.webCheckins = {qingxiang:{period:'2026-12-17'},chatflows:{period:'2026-12-17'}};
+  await raw.exec('UPDATE hub_state SET value = ? WHERE id = 1', JSON.stringify(oldState));
+  await evict();
+  const cards = async () => (await json('/api/dashboard')).accounts.filter(a=>a.daily);
+  const targets = await cards();
+  check(targets.length===2 && targets.every(a=>a.daily.pending && a.tags.includes('自动签到') && a.manualPeriod === '2026-12-17' && !a.lastCheckinStatus), 'both web records migrate to tagged accounts without fabricated cloud success');
+  check((await cards()).length===2, 'dashboard migration is idempotent');
+  const checkpoint = requests.length;
+  for (const a of targets) {
+    const linked = await json('/api/accounts/'+a.id+'/linxi-session','POST',linxiLogin);
+    check(linked.linxiSessionConfigured && !linked.daily.pending && linked.checkinSupported && linked.userId, 'link and validate '+a.name);
+  }
+  check(!dailyClaims.size && !JSON.stringify(await stored()).includes('fixture-daily-'), 'connection is read-only for check-in and secrets stay encrypted');
+  const drive = async hour => {
+    const result = await driver.fetch('https://driver.test/?time='+Date.UTC(2026,11,7,hour));
+    assert.ok(result.ok);
+  };
+  const waitClaim = async id => {
+    const end = Date.now()+16000;
+    while (!dailyClaims.has(id) && Date.now()<end) await new Promise(resolve=>setTimeout(resolve,150));
+  };
+  await drive(0);
+  await waitClaim(71);
+  check(dailyClaims.get(71)===1 && !dailyClaims.has(72),'08:00 runs Qingxiang only');
+  await drive(4);
+  await waitClaim(72);
+  check(dailyClaims.get(72)===1, '12:00 runs Chatflows after reset');
+  for (const a of targets) {
+    const result = await json('/api/accounts/'+a.id+'/checkin','POST');
+    check(result.lastCheckinStatus==='already' && result.balance==='$60.00' && !result.daily.pending, 'manual check-in observes scheduled result for '+a.name);
+  }
+  check(dailyClaims.get(71)===1 && dailyClaims.get(72)===1 && requests.slice(checkpoint).every(r=>!r.hasCookie && !r.newApiUser), 'no duplicate claims and no cross-protocol headers');
   console.log(`Sub2API Workers checks passed: ${checks}`);
 } finally {
   await mf.dispose();

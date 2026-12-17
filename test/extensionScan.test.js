@@ -1042,5 +1042,5 @@ test('web collection routes both exact sites without probing or collecting crede
   assert.ok(popup.getResults().every(s => s.status === 'web' && !s.loggedIn && !s.importable));
   assert.match(popup.node('#results').innerHTML,/hub.example\/#web-chatflows/);
   assert.match(popup.node('#results').innerHTML,/hub.example\/#web-qingxiang/);
-  assert.match(popup.node('#scanStatus').textContent,/2 个网页签到/);
+  assert.match(popup.node('#scanStatus').textContent,/2 个云端签到/);
 });

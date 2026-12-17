@@ -1,3 +1,4 @@
+import { dailySite, dailyPeriod } from '../src/dailySites.js';
 import { readStore, writeStore } from '../src/store.js';
 import { refreshModelCatalog, runAccount, shouldPoll } from '../src/runner.js';
 import { isLoginRewardSite, loginRewardReady } from '../src/newApiProtocol.js';
@@ -31,8 +32,20 @@ export function scheduleJobs(sql, env, timestamp = Date.now()) {
     for (const account of eligible) enqueue(sql, `poll:${timestamp}:${account.id}`, 'poll', account.id);
     put(sql, 'nextPollAt', timestamp + interval(env.POLL_INTERVAL_MINUTES));
   }
+  // Independent account markers also cover first authorization after today's batch.
+  const beijingHour = new Date(timestamp + 8 * 3600000).getUTCHours();
+  const daily = a => a.panelType === 'sub2api' && dailySite(a.baseUrl);
+  for (const account of eligible.filter(daily)) {
+    const site = daily(account);
+    if (beijingHour < site.hour) continue;
+    const period = dailyPeriod(site, timestamp);
+    const key = 'daily:' + account.id;
+    if (get(sql, key, '') >= period) continue;
+    enqueue(sql, 'checkin:' + period + ':' + account.id, 'checkin', account.id);
+    put(sql, key, period);
+  }
   if (hour >= checkinHour && get(sql, 'lastCheckinDate', '') !== date) {
-    for (const account of eligible.filter(canCheckin)) enqueue(sql, `checkin:${date}:${account.id}`, 'checkin', account.id);
+    for (const account of eligible.filter(a => !daily(a) && canCheckin(a))) enqueue(sql, `checkin:${date}:${account.id}`, 'checkin', account.id);
     put(sql, 'lastCheckinDate', date);
   }
   const activePriceBatch = sql.exec("SELECT 1 FROM hub_jobs WHERE kind IN ('price', 'price-finalize') LIMIT 1").toArray().length;

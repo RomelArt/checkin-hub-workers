@@ -247,7 +247,8 @@ export function installImportRoutes(app, adminAuth) {
             if (siteAccounts.some(account => account.panelType === 'generic')) return { result: 'conflict', message: '该地址已存在自定义 JSON API 站点，未覆盖' };
             const matches = matchingIdentity(siteAccounts, payload.userId);
             if (matches.length > 1) return { result: 'conflict', message: '该站点的同一用户 ID 已有多条记录，请先在积分台整理重复账号' };
-            const old = matches[0];
+            const old = matches[0] || (payload.panelType === 'sub2api' && siteAccounts.find(a =>
+              a.source === 'web-migration' && !a.userId && !a.credential && a.baseUrl === payload.baseUrl));
             const shared = {
               name: payload.name || old?.name || payload.baseUrl.replace(/^https?:\/\//, ''),
               userId: payload.userId || old?.userId || '',

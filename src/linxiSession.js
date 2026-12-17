@@ -2,6 +2,7 @@ import { createAdapterContext } from '../adapters/context.js';
 import sub2api from '../adapters/sub2api.js';
 import { decrypt, encrypt, mutateStore, readStore } from './store.js';
 
+import { dailySite } from './dailySites.js';
 const ORIGIN = 'https://k40.shengqainbang.cn';
 const SETTINGS = '/api/v1/settings/public';
 const LOGIN = '/api/v1/auth/login';
@@ -12,12 +13,13 @@ const validToken = value => typeof value === 'string' && value.length > 0 && val
 
 export function isLinxiAccount(account) {
   if (account?.panelType !== 'sub2api' || (account.adapterId && account.adapterId !== 'sub2api')) return false;
+  if (dailySite(account.baseUrl)) return true;
   try { return new URL(account.baseUrl).href === `${ORIGIN}/`; }
   catch { return false; }
 }
 
 export function linxiSessionUnchanged(current, original) {
-  return isLinxiAccount(current) && current.userId === original.userId && current.enabled === original.enabled
+  return isLinxiAccount(current) && current.baseUrl === original.baseUrl && current.userId === original.userId && current.enabled === original.enabled
     && current.authType === original.authType && current.credential === original.credential
     && current.linxiSession?.refreshCredential === original.linxiSession?.refreshCredential
     && current.linxiSession?.accessExpiresAt === original.linxiSession?.accessExpiresAt;
@@ -25,15 +27,18 @@ export function linxiSessionUnchanged(current, original) {
 
 function savedAccount(id) {
   const account = readStore().accounts.find(item => item.id === id);
-  if (!isLinxiAccount(account)) throw new Error('此功能仅支持已添加的林夕 Sub2API 账号');
-  if (!numericId(account.userId)) throw new Error('请先核对该站点的数字用户 ID');
+  if (!isLinxiAccount(account)) throw new Error('此站点暂不支持云端续期');
+  if (!numericId(account.userId) && !(dailySite(account.baseUrl) && !account.userId && !account.credential)) throw new Error('请先核对该站点的数字用户 ID');
   return account;
 }
 
 function saveSession(account, changes) {
   const saved = mutateStore(db => {
     const current = db.accounts.find(item => item.id === account.id);
-    if (!linxiSessionUnchanged(current, account)) throw new Error('林夕账号或会话已变更，请刷新积分台后重试');
+    if (!linxiSessionUnchanged(current, account)) throw new Error('账号或会话已变更，请刷新积分台后重试');
+    if (changes.userId && db.accounts.some(a => a.id !== current.id && a.baseUrl === current.baseUrl && numericId(a.userId) === changes.userId)) {
+      throw new Error('此账户已有站点卡片，请使用原卡片连接');
+    }
     Object.assign(current, changes);
     return current;
   });
@@ -41,8 +46,8 @@ function saveSession(account, changes) {
   return saved;
 }
 
-function authContext() {
-  return createAdapterContext({ baseUrl: ORIGIN, panelType: 'sub2api', authType: 'none' });
+function authContext(account) {
+  return createAdapterContext({ baseUrl: dailySite(account.baseUrl)?.origin || ORIGIN, panelType: 'sub2api', authType: 'none' });
 }
 
 // The login and refresh responses contain secrets. Do not surface their
@@ -86,23 +91,35 @@ export async function authorizeLinxiSession(id, input) {
   const email = typeof input?.email === 'string' ? input.email.trim() : '';
   const password = input?.password;
   if (email.length > 254 || !/^[^\s@]+@[^\s@]+$/.test(email) || typeof password !== 'string' || !password || password.length > 4096) {
-    throw new Error('请填写有效的林夕登录邮箱和密码');
+    throw new Error('请填写有效的登录邮箱和密码');
   }
 
-  const ctx = authContext();
-  const settings = await authRequest(ctx, SETTINGS, '林夕登录设置读取');
+  const ctx = authContext(account);
+  const site = dailySite(account.baseUrl);
+  const settings = await authRequest(ctx, SETTINGS, '登录设置读取');
   if (typeof settings.site_name !== 'string' || typeof settings.turnstile_enabled !== 'boolean') {
-    throw new Error('林夕未返回可识别的登录设置，未发送邮箱和密码');
+    throw new Error('站点未返回可识别的登录设置，未发送邮箱和密码');
   }
   if (settings.turnstile_enabled || settings.tencent_captcha_enabled || settings.aliyun_captcha_enabled || settings.login_agreement_enabled) {
-    throw new Error('林夕登录要求验证码或确认协议，请在原站处理');
+    throw new Error('站点登录要求验证码或确认协议，请在原站处理');
   }
-  const data = await authRequest(ctx, LOGIN, '林夕登录', { email, password });
-  if (data.requires_2fa === true) throw new Error('林夕登录要求双因素验证，请在原站完成登录');
-  if (numericId(data.user?.id) !== numericId(account.userId)) throw new Error('登录账号与积分台卡片的用户 ID 不一致');
-  const changes = { ...sessionFields(data), authType: 'bearer', authTypeVerified: true, headerName: '', browserCookie: '', refreshCookie: '' };
-  try { await sub2api.getUser(createAdapterContext({ ...account, ...changes })); }
-  catch { throw new Error('林夕新会话的身份复核失败，原有积分台会话已保留'); }
+  const data = await authRequest(ctx, LOGIN, '站点登录', { email, password });
+  if (data.requires_2fa === true) throw new Error('站点登录要求双因素验证，请在原站完成登录');
+  const userId = numericId(data.user?.id);
+  if (!userId || (account.userId && userId !== numericId(account.userId))) throw new Error('登录账号与积分台卡片的用户 ID 不一致');
+  const changes = { ...sessionFields(data), userId, authType: 'bearer', authTypeVerified: true, headerName: '', browserCookie: '', refreshCookie: '' };
+  try {
+    const context = createAdapterContext({ ...account, ...changes }, { dryRun:true });
+    const user = await sub2api.getUser(context);
+    if (site) {
+      const status = await sub2api.getCheckinStatus(context);
+      if (!status.supported || status.turnstileRequired) throw new Error('无法自动签到');
+      Object.assign(changes, { checkinSupported:true, balance: '$' + Number(user.balance).toFixed(2),
+        balanceRaw:Number(user.balance), quotaPerUnit:1 });
+      if (status.checkedToday) Object.assign(changes, { lastCheckinStatus:'already', lastCheckinAt:new Date().toISOString(), lastCheckinMessage:'原站已确认本轮签到' });
+    }
+  }
+  catch { throw new Error('新会话的身份或签到状态核验失败，原有会话已保留'); }
   return saveSession(account, { ...changes, lastStatus: 'ok', lastError: '', lastErrorKind: '', lastCheckedAt: new Date().toISOString() });
 }
 
@@ -120,7 +137,7 @@ export async function renewLinxiSession(account, force = false) {
   try {
     const refreshToken = decrypt(session.refreshCredential);
     if (!validToken(refreshToken)) throw new Error('缺少有效的续期令牌');
-    const data = await authRequest(authContext(), REFRESH, '林夕会话续期', { refresh_token: refreshToken });
+    const data = await authRequest(authContext(account), REFRESH, '站点会话续期', { refresh_token: refreshToken });
     if (data.refresh_token === refreshToken) throw new Error('站点没有返回轮换后的续期令牌');
     changes = sessionFields(data);
   } catch (error) {
@@ -128,7 +145,7 @@ export async function renewLinxiSession(account, force = false) {
     // Refresh tokens rotate. If the previous request's outcome is unknown,
     // sending the old token again can invalidate the new session.
     saveSession(account, { credential: '', linxiSession: null });
-    throw new Error(`林夕云端会话登录失效：${error.message}。请在「林夕续期设置」重新授权。`);
+    throw new Error(`云端会话登录失效：${error.message}。请在「续期设置」重新授权。`);
   }
 
   // Commit the rotated pair together before any further account requests.

@@ -42,6 +42,8 @@ async function load() {
     $('#app').classList.remove('hidden');
     $('#logout').classList.remove('hidden');
     render(data);
+    const focusSite = data.accounts.find(a => a.daily && location.hash === '#web-' + a.daily.siteId);
+    if (focusSite) document.getElementById('site-' + focusSite.id)?.scrollIntoView({ block:'center' });
     loadImportInfo();
   } catch {
     accounts = [];
@@ -51,52 +53,12 @@ async function load() {
   }
 }
 
-let webReset;
-function renderWebCheckins(sites = []) {
-  clearTimeout(webReset);
-  $('#web-checkins').classList.toggle('hidden', !sites.length);
-  if (!sites.length) return;
-  const joined = sites.filter(s => s.joined);
-  $('#web-count').textContent = joined.length ? `已确认 ${joined.filter(s => s.confirmed).length} / ${joined.length}` : '待加入';
-  $('#web-sites').innerHTML = sites.map(s => {
-    const action = (type, label, style = '') => `<button type="button" class="${style}" data-id="${s.id}" data-period="${s.period}" data-action="${type}" aria-label="${s.name} ${label}">${label}</button>`;
-    const next = new Intl.DateTimeFormat('zh-CN', { timeZone:'Asia/Shanghai', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hourCycle:'h23' }).format(s.resetAt);
-    return `<article id="web-${s.id}">
-      <div class="web-info"><strong>${s.name}</strong> <span class="${s.confirmed ? 'web-done' : ''}">${!s.joined ? '未加入' : s.confirmed ? '✓ 本轮已确认' : '待核对'}</span>
-      <div class="hint">${s.period} 轮次 · ${next} 重置</div></div>
-      <div class="web-actions">${s.joined ? `<a href="${s.url}" target="_blank" rel="noopener noreferrer">打开签到页 ↗</a>
-      ${s.confirmed ? action('undo','撤销确认','ghost') : action('confirm','已在原站领取')}
-      ${action('leave','移出','ghost')}` : action('join','加入合集')}</div>
-    </article>`;
-  }).join('');
-  const delay = Math.min(...sites.map(s => s.resetAt)) - Date.now();
-  webReset = setTimeout(() => {
-    if (!$('#app').classList.contains('hidden')) load();
-  }, Math.max(30000, delay + 1000));
-}
-
-$('#web-sites').onclick = async event => {
-  const button = event.target.closest('button[data-action]');
-  if (!button || button.disabled) return;
-  const { id, period, action } = button.dataset;
-  if (action === 'leave' && !confirm('移出合集会清除本轮确认记录，不影响原站奖励。继续吗？')) return;
-  button.disabled = true;
-  $('#web-message').textContent = '';
-  try {
-    await api('/api/web-checkins/' + encodeURIComponent(id), { method:'POST', body:JSON.stringify({ action, period }) });
-    await load();
-  } catch (error) {
-    $('#web-message').textContent = error.message;
-    button.disabled = false;
-  }
-};
-
 function render(data) {
-  renderWebCheckins(data.webCheckins);
+
   dashboardData = data;
   $('#siteCount').textContent = data.accounts.length;
-  $('#okCount').textContent = data.accounts.filter(x => x.lastStatus === 'ok').length;
-  $('#errorCount').textContent = data.accounts.filter(x => x.lastStatus === 'error').length;
+  $('#okCount').textContent = data.accounts.filter(x => x.lastStatus === 'ok' && !x.daily?.pending).length;
+  $('#errorCount').textContent = data.accounts.filter(x => x.lastStatus === 'error' || x.daily?.pending).length;
   setPriceAlertBadge(data.priceAlertUnreadCount || 0);
   const allTags = [...new Set(data.tags || [])].sort((a, b) => a.localeCompare(b));
   const enabledTags = new Set(data.pollTags || []);
@@ -104,22 +66,22 @@ function render(data) {
   $('#filterTags').innerHTML = `<button class="tag-toggle ${activeFilter ? 'ghost' : 'active'}" onclick="setTagFilter('')">全部</button>` + allTags.map(tag => `<button class="tag-toggle ${activeFilter === tag ? 'active' : 'ghost'}" data-tag="${esc(tag)}" onclick="setTagFilter(this.dataset.tag)">${esc(tag)}</button>`).join('');
   const visibleAccounts = activeFilter ? data.accounts.filter(account => (account.tags || []).includes(activeFilter)) : data.accounts;
   $('#cards').innerHTML = visibleAccounts.length ? visibleAccounts.map(a => `
-    <article class="card" draggable="true" ondragstart="startAccountDrag(event,'${a.id}')" ondragover="dragAccountOver(event)" ondragleave="this.classList.remove('drag-over')" ondrop="dropAccount(event,'${a.id}')" ondragend="endAccountDrag(event)">
-      <div class="top"><strong>${esc(a.name)}</strong><span class="drag-handle" title="拖动排序">⋮⋮</span><span class="status ${a.lastStatus === 'error' ? 'error' : ''}">${a.lastStatus === 'error' ? '异常' : a.lastStatus === 'ok' ? '正常' : '未运行'}</span></div>
+    <article class="card" id="site-${esc(a.id)}" draggable="true" ondragstart="startAccountDrag(event,'${a.id}')" ondragover="dragAccountOver(event)" ondragleave="this.classList.remove('drag-over')" ondrop="dropAccount(event,'${a.id}')" ondragend="endAccountDrag(event)">
+      <div class="top"><strong>${esc(a.name)}</strong><span class="drag-handle" title="拖动排序">⋮⋮</span><span class="status ${a.daily?.pending ? 'pending' : a.lastStatus === 'error' ? 'error' : ''}">${a.daily?.pending ? '待连接' : a.lastStatus === 'error' ? '异常' : a.lastStatus === 'ok' ? '正常' : '未运行'}</span></div>
       <div class="site-tags">${(a.tags || []).map(tag => `<span>${esc(tag)}</span>`).join('') || '<span class="empty-tag">未设置标签</span>'}</div>
-      <a class="site-link" href="${esc(a.baseUrl)}" target="_blank" rel="noopener noreferrer">打开站点 ↗</a>
+      <a class="site-link" href="${esc(a.daily?.page || a.baseUrl)}" target="_blank" rel="noopener noreferrer">打开站点 ↗</a>
       ${a.userId ? `<span class="browser-badge">用户 ID：${esc(a.userId)}</span>` : ''}
       ${a.refreshMode === 'browser' ? '<span class="browser-badge">服务器浏览器续期</span>' : ''}
       ${a.source === 'browser-import' ? '<span class="browser-badge">浏览器导入</span>' : ''}
-      ${a.checkinMode === 'login' ? `<span class="checkin-badge ${a.loginRewardConfigured ? '' : 'unknown'}">每日登录奖励 · ${a.loginRewardConfigured ? '已配置' : '待配置账号密码'}</span>` : a.checkinSupported === true ? '<span class="checkin-badge">签到接口 ✅</span>' : a.checkinSupported === null && a.source === 'browser-import' ? '<span class="checkin-badge unknown">签到接口待验证</span>' : ''}
+      ${a.daily ? `<span class="checkin-badge ${a.daily.pending ? 'unknown' : ''}">${a.daily.pending ? '待授权' : !a.enabled || !(a.tags || []).some(tag => enabledTags.has(tag)) ? '自动签到已暂停' : '自动签到 · ' + String(a.daily.hour).padStart(2, '0') + ':00'}</span>` : a.checkinMode === 'login' ? `<span class="checkin-badge ${a.loginRewardConfigured ? '' : 'unknown'}">每日登录奖励 · ${a.loginRewardConfigured ? '已配置' : '待配置账号密码'}</span>` : a.checkinSupported === true ? '<span class="checkin-badge">签到接口 ✅</span>' : a.checkinSupported === null && a.source === 'browser-import' ? '<span class="checkin-badge unknown">签到接口待验证</span>' : ''}
       <div class="balance">${esc(a.balance ?? '—')}</div>
-      <div class="model-box"><strong>${esc(a.modelName || '尚未选择模型')}</strong><span>${esc(priceWithEstimate(a.modelPrice) || (a.hasApiKey ? '点击选择模型并查看价格' : '请先编辑并填写 API Key'))}</span></div>
-      <p class="meta">${a.lastError ? (a.lastErrorKind ? `<b>${errorKindLabel(a.lastErrorKind)}</b>：` : '') + esc(a.lastError) : a.lastCheckinMessage ? esc(a.lastCheckinMessage) : a.lastCheckedAt ? '更新于 ' + new Date(a.lastCheckedAt).toLocaleString() : '等待首次刷新'}</p>
+      ${a.daily ? `<div class="model-box daily-info"><strong>北京时间 ${String(a.daily.hour).padStart(2, '0')}:00 起签到</strong><span>${a.daily.pending ? '连接账号后参与批量和定时签到' : a.linxiSessionConfigured ? '云端会话已连接 · 支持续期' : '临时授权 · 可连接账号开启续期'}</span></div>` : `<div class="model-box"><strong>${esc(a.modelName || '尚未选择模型')}</strong><span>${esc(priceWithEstimate(a.modelPrice) || (a.hasApiKey ? '点击选择模型并查看价格' : '请先编辑并填写 API Key'))}</span></div>`}
+      <p class="meta">${a.daily?.pending ? (a.lastError ? esc(a.lastError) : a.manualPeriod ? esc(a.manualPeriod) + ' 已在原站手动确认' : '请先连接账号') : a.lastError ? (a.lastErrorKind ? `<b>${errorKindLabel(a.lastErrorKind)}</b>：` : '') + esc(a.lastError) : a.lastCheckinMessage ? esc(a.lastCheckinMessage) : a.lastCheckedAt ? '更新于 ' + new Date(a.lastCheckedAt).toLocaleString() : '等待首次刷新'}</p>
       <div class="card-actions">
-        <button onclick="run('${a.id}','poll')">刷新</button><button class="secondary" onclick="run('${a.id}','checkin')">${a.checkinMode === 'login' ? '重新登录领奖' : '签到'}</button>
-        ${a.linxiSessionAvailable ? `<button class="ghost" data-linxi-account="${esc(a.id)}" onclick="openLinxiSession(this)">林夕续期设置</button>` : ''}
-        <button class="ghost" onclick="openTagPicker('${a.id}')">选择标签</button><button class="ghost" onclick="openModels('${a.id}')">选择模型</button><button class="ghost" onclick="testModel('${a.id}',this)">测试模型</button>
-        ${a.refreshMode === 'browser' ? `<button class="ghost" onclick="openServerBrowser('${a.id}')">浏览器登录</button>` : ''}<button class="ghost" onclick="edit('${a.id}')">编辑</button><button class="ghost" onclick="removeAccount('${a.id}')">删除</button>
+        ${a.daily?.pending ? '' : `<button onclick="run('${a.id}','poll')">刷新</button><button class="secondary" onclick="run('${a.id}','checkin')">${a.checkinMode === 'login' ? '重新登录领奖' : '签到'}</button>`}
+        ${a.linxiSessionAvailable ? `<button class="${a.daily?.pending ? '' : 'ghost'}" data-linxi-account="${esc(a.id)}" onclick="openLinxiSession(this)">${a.daily ? a.daily.pending ? '连接自动签到' : '续期设置' : '林夕续期设置'}</button>` : ''}
+        <button class="ghost" onclick="openTagPicker('${a.id}')">选择标签</button>${a.daily ? '' : `<button class="ghost" onclick="openModels('${a.id}')">选择模型</button><button class="ghost" onclick="testModel('${a.id}',this)">测试模型</button>`}
+        ${a.refreshMode === 'browser' ? `<button class="ghost" onclick="openServerBrowser('${a.id}')">浏览器登录</button>` : ''}${a.daily?.pending ? '' : `<button class="ghost" onclick="edit('${a.id}')">编辑</button>`}<button class="ghost" onclick="removeAccount('${a.id}')">删除</button>
       </div>
     </article>`).join('') : `<article class="panel"><p>${activeFilter ? '这个标签下还没有站点。' : '还没有站点，先添加一个。'}</p></article>`;
 }
@@ -427,7 +389,8 @@ window.openLinxiSession = button => {
   const form = $('#linxiSessionForm');
   form.reset();
   form.dataset.accountId = account.id;
-  $('#linxiSessionTitle').textContent = `${account.name} · 林夕续期设置`;
+  $('#linxiSessionTitle').textContent = account.name + (account.daily ? ' · 连接自动签到' : ' · 林夕续期设置');
+  $('#linxiSessionHint').textContent = '积分台将邮箱和密码提交至 ' + account.baseUrl + ' 完成一次登录。密码不保存。独立会话加密保存在你的积分台，用于查询余额、自动签到与续期。';
   $('#linxiSessionError').textContent = '';
   showLinxiSessionStatus(account.linxiSessionConfigured);
   dialog.showModal();
@@ -442,7 +405,7 @@ async function changeLinxiSession(method, body) {
   const controls = [connect, $('#clearLinxiSession'), $('#closeLinxiSession'), form.elements.email, form.elements.password];
   for (const control of controls) control.disabled = true;
   $('#linxiSessionError').textContent = '';
-  $('#linxiSessionStatus').textContent = linking ? '正在登录林夕并核对账号…' : '正在清除积分台会话…';
+  $('#linxiSessionStatus').textContent = linking ? '正在登录并核对账号…' : '正在清除积分台会话…';
   try {
     const account = await api(`/api/accounts/${encodeURIComponent(id)}/linxi-session`, { method, body });
     if (account.id !== id || account.linxiSessionConfigured !== linking) throw new Error('未收到会话状态确认，请刷新页面核对。');
@@ -563,12 +526,16 @@ window.deleteTag = async tag => {
 window.removeAccount = async id => { if (confirm('确定删除这个站点？')) { await api(`/api/accounts/${id}`, { method: 'DELETE' }); load(); } };
 async function runBatch(action, button) {
   const targets = activeFilter ? accounts.filter(account => (account.tags || []).includes(activeFilter)) : [...accounts];
+  let pending = 0;
+  for (let i = targets.length - 1; i >= 0; i--) {
+    if (targets[i].daily?.pending) { targets.splice(i, 1); pending++; }
+  }
   const skipped = action === 'checkin' ? targets.filter(account => account.checkinMode === 'login' && !account.loginRewardConfigured).length : 0;
   if (skipped) {
     for (let index = targets.length - 1; index >= 0; index--) if (targets[index].checkinMode === 'login' && !targets[index].loginRewardConfigured) targets.splice(index, 1);
   }
-  const skippedMessage = skipped ? ` 已跳过 ${skipped} 个待配置登录奖励账号，请编辑填写用户名和密码。` : '';
-  if (skipped && !targets.length) { $('#batchProgress').textContent = skippedMessage.trim(); return; }
+  const skippedMessage = (pending ? ` 已跳过 ${pending} 个待连接站点。` : '') + (skipped ? ` 已跳过 ${skipped} 个待配置登录奖励账号，请编辑填写用户名和密码。` : '');
+  if ((pending || skipped) && !targets.length) { $('#batchProgress').textContent = skippedMessage.trim(); return; }
   if (!targets.length) return alert('当前筛选下没有可执行的站点。');
   const original = button.textContent; let ok = 0; let failed = 0; button.disabled = true;
   try {
